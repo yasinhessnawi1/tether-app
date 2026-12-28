@@ -2,7 +2,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { expect, it } from "vitest";
 
 /** One rem is 10 px at the usual size (base.css), and grows with the text. These are still in px: who changes one takes it off the list. */
-const LATER = ["agents", "base", "devices", "docs", "drive", "files", "idea", "layout", "mind", "own", "persona", "prs", "sessions", "setting", "shelf", "talk", "terminal", "viewer"];
+const LATER = ["persona", "setting", "talk"];
 
 /** Lines, rings and corners are as thin on large text. */
 const LINES = /^(?:border(?:-(?:top|right|bottom|left|radius|width|image|(?:top|bottom)-(?:left|right)-radius))*|outline(?:-offset|-width)?|box-shadow|text-(?:decoration(?:-thickness)?|underline-offset)|stroke-width|column-rule)$/;
@@ -11,16 +11,21 @@ const THIN = 4;
 /** What is measured by the window or the system, and not by the text. */
 const KEPT = [
   "tokens.css --radius: 6px",
-  "tokens.css --tab-h: 36px",
+  "base.css font-size: 10px", // this says what a rem is
+  "base.css --text: 13px", // look/index.ts sets it
+  "base.css width: 10px", // the scrollbars
+  "base.css height: 10px",
+  "terminal.css padding: 6px 0 2px 10px", // room.ts counts the columns beside it
   "notch.css font-size: 10px",
   "notch.css width: 10px", // the scrollbar
 ];
 
-/** The sizes in px that should be rem. The distance to the edge of the window may be px: calc(100vw - 8px). */
+/** The sizes in px that should be rem. The distance to the edge of the window may be px: calc(100vw - 8px).
+    And --text is px: it is the size of terminal and files, which has steps of its own. */
 function wrong(css: string, file: string): string[] {
   const bare = css.replace(/\/\*[\s\S]*?\*\//g, "").replace(/url\([^)]*\)/g, "");
   return [...bare.matchAll(/([\w-]+)\s*:\s*([^;{}]+)(?=[;}])/g)].flatMap(([, name, value]) => {
-    const sizes = [...value.replace(/calc\(100d?v[wh] - [\d.]+px\)/g, "").matchAll(/(-?[\d.]+)px/g)].map((m) => Math.abs(Number(m[1])));
+    const sizes = [...value.replace(/calc\(100d?v[wh] - [\d.]+px\)|max\(12px, var\(--text\) [-+] \dpx\)/g, "").matchAll(/(-?[\d.]+)px/g)].map((m) => Math.abs(Number(m[1])));
     const line = `${file} ${name}: ${value.trim()}`;
     // A shadow that something floats on is no ring, and stands in tokens.css.
     return LINES.test(name) || name === "--shadow" || sizes.every((n) => n <= THIN) || KEPT.includes(line) ? [] : [line];

@@ -21,7 +21,7 @@ body {
 body {
   background: var(--bg);
   color: var(--fg);
-  font: 13px/1.4 var(--font-ui);
+  font: 1.3rem/1.4 var(--font-ui);
   overflow: hidden;
   -webkit-font-smoothing: antialiased;
   user-select: none;
@@ -63,7 +63,7 @@ code,
 pre,
 kbd {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 1.2rem;
 }
 
 input,
@@ -89,9 +89,14 @@ select {
   background: var(--bg-input);
   border: 1px solid var(--edge);
   border-radius: 4px;
-  padding: 4px 8px;
+  padding: 0.4rem 0.8rem;
   outline: none;
-  min-height: 26px;
+  min-height: 2.6rem;
+}
+/* The system draws them, but as large as the text beside them. */
+:where(input[type="checkbox"], input[type="radio"]) {
+  width: 1.3rem;
+  height: 1.3rem;
 }
 input::placeholder,
 textarea::placeholder {
@@ -114,9 +119,9 @@ button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  height: 26px;
-  padding: 0 10px;
+  gap: 0.6rem;
+  height: 2.6rem;
+  padding: 0 1rem;
   border: 1px solid var(--edge);
   border-radius: 4px;
   background: var(--bg-input);
@@ -148,11 +153,11 @@ button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
+  width: 2.2rem;
+  height: 2.2rem;
   border-radius: 4px;
   color: var(--fg-muted);
-  font-size: 13px;
+  font-size: 1.3rem;
   line-height: 1;
   flex: none;
 }
@@ -193,7 +198,7 @@ a:focus-visible,
 }
 .mono {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 1.2rem;
 }
 .selectable {
   user-select: text;
