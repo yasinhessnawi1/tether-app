@@ -3897,9 +3897,10 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await arrives('"By the wall"');
     await asks("AskUserQuestion", { questions: [ask("When is it turned?", false, "In March", "In May")] });
     await click(one(".tk-card .tk-question input"));
-    await hand("type after rain");
+    // Word for word: nothing is corrected, and no quote or dash becomes another one.
+    await hand('type after teh "rain" -- yes');
     await key(KEY.enter);
-    await arrives('"after rain"');
+    await arrives('"after teh \\"rain\\" -- yes"');
 
     // A half-filled card, while another question comes and goes, and while another tab is in front.
     await asks("AskUserQuestion", { questions: [ask("Which tools?", true, "Fork", "Spade", "Rake"), ask("Who helps?", false, "Nobody", "A friend")] });
@@ -3930,7 +3931,8 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     stays("after another tab");
     await calm();
     await click(words());
-    await key(KEY.end);
+    // Pressed as a keyboard does it: the other way puts a character into the field.
+    await hand("hold " + KEY.end + " 1");
     await hand("type bour");
     await click(one(".tk-card .tk-acts .btn-primary", "Send"));
     await arrives('"the neighbour"');
@@ -3995,9 +3997,9 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     step = "with Up";
     await click(field());
     await key(KEY.up);
-    await hand("type written meanwhile");
+    await hand('type teh "words" -- meanwhile');
     await sleep(2000);
-    if (field().value !== "written meanwhile") throw new Error("Up took the place of what was typed: " + JSON.stringify(holds()));
+    if (field().value !== 'teh "words" -- meanwhile') throw new Error("Up took the place of what was typed: " + JSON.stringify(holds()));
     empty();
     slow = 0;
     await key(KEY.up);
