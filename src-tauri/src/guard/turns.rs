@@ -1181,7 +1181,8 @@ mod tests {
                     let name = format!("{so_far}, {mode} prompt {has}");
                     if has.contains(['A', 'B']) {
                         assert!(blocks || p.known.last(TAB) == Some(Persona), "words of a persona count as the person's: {name}");
-                    } else if has == "O" && *alone {
+                    } else if has == "O" && *alone && !self.queue[1..].iter().any(|(q, _)| q.contains(['A', 'B'])) {
+                        // Tether sends nothing for a persona while an Enter of the person has not arrived.
                         assert!(!blocks && p.known.last(TAB) == Some(Owner), "a message of the person is held: {name}");
                     }
                     if blocks || refused {
