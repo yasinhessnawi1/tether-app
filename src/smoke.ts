@@ -940,14 +940,24 @@ async function viewerFiles(
     const ways: Record<string, (n: number) => Promise<HTMLIFrameElement>> = {
       plain: async (n) => { const f = place(); f.srcdoc = doc(probe(n)); document.body.append(f); return f; },
       twice: (n) => twice(n, 0),
-      "twice after 150": (n) => twice(n, 150),
-      "blocks 100": async (n) => { const f = place(); f.srcdoc = doc(wait(100) + probe(n)); document.body.append(f); return f; },
-      "writes after 100": async (n) => { const f = place(); f.srcdoc = doc("<script>setTimeout(function () { document.open(); document.write(" + quote(doc(probe(n))) + "); document.close() }, 100)</" + "script>"); document.body.append(f); return f; },
-      "writes when a picture came": async (n) => { const f = place(); f.srcdoc = doc("<script>(function t(k) { var i = new Image(); i.onload = function () { document.open(); document.write(" + quote(doc(probe(n))) + "); document.close() }; i.onerror = function () { setTimeout(function () { t(k + 1) }, 10) }; i.src = 'inside.svg?w" + n + "-' + k })(0)</" + "script>"); document.body.append(f); return f; },
+      "about:blank, 0": async (n) => { const f = place(); document.body.append(f); await sleep(0); f.srcdoc = doc(probe(n)); return f; },
+      "about:blank, 60": async (n) => { const f = place(); document.body.append(f); await sleep(60); f.srcdoc = doc(probe(n)); return f; },
+      "held open": async (n) => {
+        const f = place();
+        f.srcdoc = "<!doctype html><script>document.open(); document.write('<p>'); parent.postMessage({ held: " + n + " }, '*')</" + "script>";
+        const said = new Promise<void>((r) => { const h = (e: MessageEvent) => { if ((e.data as { held?: number } | null)?.held === n) { window.removeEventListener("message", h); r(); } }; window.addEventListener("message", h); });
+        document.body.append(f);
+        await Promise.race([said, sleep(1500)]);
+        f.srcdoc = doc(probe(n));
+        return f;
+      },
+      "writes at load": async (n) => { const f = place(); f.srcdoc = "<!doctype html><script>addEventListener('load', function () { document.open(); document.write(" + quote(doc(probe(n))) + "); document.close() })</" + "script>"; document.body.append(f); return f; },
+      "writes 0 after load": async (n) => { const f = place(); f.srcdoc = "<!doctype html><script>addEventListener('load', function () { setTimeout(function () { document.open(); document.write(" + quote(doc(probe(n))) + "); document.close() }) })</" + "script>"; document.body.append(f); return f; },
     };
     let n = 0;
     for (const [name, make] of Object.entries(ways)) {
       const all: string[] = [];
+      const steps = history.length;
       for (let k = 0; k < 10; k++) {
         const mine = ++n;
         let got: { tries: number; ms: number; tag?: number } | null = null;
@@ -962,7 +972,7 @@ async function viewerFiles(
         f.remove();
         await sleep(k % 2 ? 700 : 50);
       }
-      void api.log("info", "many " + name + " (tag loaded/tries/ms): " + all.join(" "));
+      void api.log("info", "many " + name + " (tag loaded/tries/ms): " + all.join(" ") + ", steps " + (history.length - steps));
     }
     throw new Error("only measured");
   });
