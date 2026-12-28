@@ -175,8 +175,8 @@ struct Came {
     at: u64,
 }
 
-/// What was found out about a turn or a helper. Only that it is a persona's never changes. Anything else counts while the
-/// session has no mark.
+/// What was found out about a turn or a helper. Only that it is a persona's never changes. In a session that ever had the
+/// mark nothing else is kept, and Claude's record is read again at each command that is judged.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Turn {
@@ -185,6 +185,9 @@ struct Turn {
     by: Option<By>,
     /// So that something else with the same name is known.
     words: String,
+    /// What was read, for the next look. It says nothing by itself.
+    #[serde(skip)]
+    record: Option<Record>,
 }
 
 /// The mark of a session in which a persona gives words.
@@ -312,7 +315,7 @@ impl Known {
         let name = if agent.is_empty() { &id } else { &agent };
         let before = self.known.get(tab).and_then(|all| all.iter().rev().find(|t| t.id == *name && !name.is_empty())).cloned();
         let seen = match &before {
-            Some(Turn { by: Some(by), words, .. }) if *by == By::Persona || !self.has_mark(&session, false) => Some((*by, words.clone(), u64::MAX)),
+            Some(Turn { by: Some(by), words, .. }) if *by == By::Persona || !self.has_mark(&session, true) => Some((*by, words.clone(), u64::MAX)),
             _ => {
                 let record: Option<Record> = serde_json::from_value(what["record"].clone()).ok();
                 let said = record.as_ref().and_then(|r| self.recorded(tab, &session, r));
@@ -322,8 +325,8 @@ impl Known {
                 if !name.is_empty() && (said.is_some() || before.is_none()) {
                     let all = self.known.entry(tab.into()).or_default();
                     all.retain(|t| t.id != *name);
-                    let stays = |by: &By| *by == By::Persona || !self.given.iter().any(|(s, g)| *s == session && g.ended.is_none());
-                    push(all, Turn { id: name.clone(), by: said.as_ref().map(|s| s.0).filter(stays), words: said.as_ref().map(|s| s.1.clone()).unwrap_or_default() });
+                    let stays = |by: &By| *by == By::Persona || !self.given.iter().any(|(s, _)| *s == session);
+                    push(all, Turn { id: name.clone(), by: said.as_ref().map(|s| s.0).filter(stays), words: said.as_ref().map(|s| s.1.clone()).unwrap_or_default(), record });
                 }
                 said
             }
@@ -337,6 +340,12 @@ impl Known {
             None if self.has_mark(&session, !agent.is_empty()) => By::Persona,
             None => came(&|_| true).unwrap_or_default(),
         })
+    }
+
+    /// What was read of this turn before.
+    fn read(&self, tab: &str, what: &Value) -> Option<&Record> {
+        let name = ["agent", "id"].iter().find_map(|k| what[*k].as_str().filter(|n| !n.is_empty()))?;
+        self.known.get(tab)?.iter().rev().find(|t| t.id == name)?.record.as_ref()
     }
 
     /// Rows 1 to 3, with the words that began it and when. None: it says nothing.
@@ -918,7 +927,7 @@ fn answered(known: &mut Known, tab: Option<&str>, what: &Value, rest: Rest) -> V
     }
     let holds = match known.step(tab, what) {
         Ok(holds) => holds,
-        Err(Unread { once }) => return json!({ "guarded": true, "record": true, "once": once }),
+        Err(Unread { once }) => return json!({ "guarded": true, "record": true, "once": once, "known": known.read(tab, what) }),
     };
     let guarded = holds.is_some();
     let (persona, right) = holds.map(|(p, r)| (p, r.unwrap_or_default())).unwrap_or_default();
@@ -1264,7 +1273,7 @@ mod tests {
                         assert_eq!(k.whose(TAB, &what(true)), Ok(is), "{name}");
                         // Asked again it is the same, and waited for no second time.
                         let again = k.whose(TAB, &json!({ "id": "two", "session": "s" }));
-                        assert_eq!(again, if has == Has::It { Ok(is) } else { Err(Unread { once: true }) }, "{name}");
+                        assert_eq!(again, if has == Has::It && (is == Persona || !marked) { Ok(is) } else { Err(Unread { once: true }) }, "{name}");
                         assert_eq!(k.step(TAB, &what(true)).unwrap(), (is != Owner).then(|| (is == Persona, Some(right()))), "{name}");
                     }
                 }

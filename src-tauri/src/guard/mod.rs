@@ -182,7 +182,7 @@ fn answer(dir: &Path, tab: Option<String>, project: Option<&str>, hook: &Value, 
             let mut held = ask(what.clone())?;
             let till = Instant::now() + RECORD;
             while held["record"] == true {
-                let (record, comes) = record::of(hook);
+                let (record, comes) = record::of(hook, serde_json::from_value(held["known"].take()).ok());
                 what["record"] = json!(record);
                 what["last"] = json!(!comes || held["once"] == true || Instant::now() >= till);
                 held = ask(what.clone())?;
@@ -368,7 +368,7 @@ mod tests {
 
         /// What this Tether says of a command of a turn.
         fn asked(&self, guard: &Guard, id: &str) -> Value {
-            let (record, _) = record::of(&json!({ "transcript_path": self.transcript(), "prompt_id": id }));
+            let (record, _) = record::of(&json!({ "transcript_path": self.transcript(), "prompt_id": id }), None);
             guard.answer(Some(TAB), &json!({ "op": OP, "id": id, "session": "s", "cwd": self.at, "record": record, "last": true, "mode": "auto" }), Rest::default())
         }
 
@@ -640,6 +640,29 @@ mod tests {
             s.owner("next");
             assert!(s.runs("next", PUSH) && !s.runs(of, PUSH), "{of}: it stays that");
         }
+    }
+
+    /// A long turn has all that it did behind its start. That is read once, and not at each command.
+    #[test]
+    fn a_long_turn_is_not_read_again_from_its_start() {
+        let s = Set::new("guard-long", false);
+        s.persona("one");
+        s.owner("two");
+        let step = json!({ "type": "user", "message": { "content": "x".repeat(1024 * 1024) } }).to_string() + "\n";
+        for _ in 0..50 {
+            s.writes(&step);
+        }
+        let took = || {
+            let begun = Instant::now();
+            assert!(s.runs("two", "npm publish"));
+            begun.elapsed()
+        };
+        let whole = took();
+        let least = (0..5).map(|_| took()).min().unwrap();
+        println!("COST the record of a turn 50 MB long: {whole:?}, and then {least:?}");
+        assert!(least < Duration::from_millis(20), "{whole:?}, and then {least:?}");
+        s.writes(&record::tests::into(record::tests::given(), crate::shelf::now() + 1, "Go on."));
+        assert!(!s.runs("two", "npm publish"), "what came since then is seen");
     }
 
     #[test]
