@@ -1995,6 +1995,13 @@ impl PtyManager {
         Ok(())
     }
 
+    /// Whether the person looks at this terminal now. Only one on another machine wants to know.
+    pub fn look(&self, id: &str, on: bool) {
+        if let (true, Ok(far)) = (is_far(id), self.far()) {
+            far.look(id, on);
+        }
+    }
+
     /// The page has written `bytes` of this PTY's output to its terminal, or
     /// dropped them. A PTY that is already gone needs no acknowledgement.
     pub fn ack(&self, id: &str, bytes: u64) {
@@ -2746,6 +2753,12 @@ mod commands {
     #[tauri::command]
     pub async fn pty_seen(state: tauri::State<'_, PtyManager>, id: String) -> Result<(), String> {
         state.seen(&id);
+        Ok(())
+    }
+
+    #[tauri::command]
+    pub async fn pty_look(state: tauri::State<'_, PtyManager>, id: String, on: bool) -> Result<(), String> {
+        state.look(&id, on);
         Ok(())
     }
 

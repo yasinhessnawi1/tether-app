@@ -30,6 +30,9 @@ dirs = "6"
 libc = "0.2"
 sha2 = "0.10"
 iroh = "1.7"
+# Both are in the lock through iroh and the pictures: how much is on its way at once, and packing.
+noq-proto = { version = "1.7", default-features = false }
+miniz_oxide = "0.9"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "io-util", "macros", "signal"] }
 argon2 = "0.5"
 rusqlite = { version = "0.37", features = ["bundled"], optional = true }
