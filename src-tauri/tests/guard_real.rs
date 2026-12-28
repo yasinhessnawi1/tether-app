@@ -103,10 +103,8 @@ fn in_every_mode_without_a_tether(repo: &Repo, files: &Path) {
     for mode in MODES {
         for given in [false, true] {
             repo.anew();
-            let _ = std::fs::remove_file(&file);
-            if given {
-                std::fs::write(&file, json!({ "rights": [repo.right()], "turns": {} }).to_string()).unwrap();
-            }
+            // It is always there, also when nothing is given.
+            std::fs::write(&file, if given { json!({ "rights": [repo.right()], "turns": {} }) } else { json!({}) }.to_string()).unwrap();
             let out = asks_once(repo, mode, &says(1), None);
             println!("GUARD {mode}, a right is given {given}: over there {:?}, the session was told so {}", repo.has(), out.contains(HELD));
             assert_eq!(repo.has(), (if given { "one" } else { "two" }.into(), true), "{mode}, {given}: {out}");
