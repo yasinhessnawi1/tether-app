@@ -578,6 +578,57 @@ mod tests {
         assert!(s.runs("p1", "git push origin main"));
     }
 
+    /// What ran, what was given and what became of it. None of these sessions has a right, so only what counts as a
+    /// persona's is held.
+    #[test]
+    fn a_giving_leaves_no_turn_free_that_may_have_its_words() {
+        const PUSH: &str = "git push origin main";
+        let new = |name: &str| {
+            let s = Set::new(name, false);
+            s.persona("one");
+            s.owner("two");
+            assert!(!s.runs("one", PUSH) && s.runs("two", PUSH));
+            s.prompt("runs", "<task-notification>");
+            assert!(s.runs("runs", PUSH), "it began after the person's turn");
+            std::thread::sleep(Duration::from_millis(3));
+            s
+        };
+        // The mod says that Claude did not take them, and Claude has: only a turn of the person ends the mark.
+        let s = new("guard-row-1");
+        let at = s.guard.gives(TAB, "Go on.").unwrap();
+        s.guard.not_given(TAB, at);
+        s.begins("later", "<task-notification>");
+        assert!(!s.runs("later", PUSH), "a refusal takes the mark away");
+        std::thread::sleep(Duration::from_millis(3));
+        s.owner("mine");
+        assert!(s.runs("mine", PUSH));
+        s.prompt("after", "<task-notification>");
+        assert!(s.runs("after", PUSH), "the person has ended it");
+        // A turn that ran before, while nobody knows where the words are.
+        let s = new("guard-row-2");
+        let at = s.guard.gives(TAB, "Go on.").unwrap();
+        assert!(!s.runs("runs", PUSH), "a turn that runs while words are given");
+        s.guard.not_given(TAB, at);
+        assert!(!s.runs("runs", PUSH), "they can have come all the same");
+        s.owner("mine");
+        assert!(s.runs("mine", PUSH) && s.runs("runs", PUSH), "nothing of a persona came into it");
+        // They came into the turn that ran, also when that was the person's.
+        for (n, of) in ["runs", "mine"].iter().enumerate() {
+            let s = new(&format!("guard-row-3-{n}"));
+            if *of == "mine" {
+                s.owner("mine");
+                assert!(s.runs("mine", PUSH));
+                std::thread::sleep(Duration::from_millis(3));
+            }
+            let at = s.guard.gives(TAB, "Go on.").unwrap();
+            s.writes(&record::tests::into(record::tests::given(), crate::shelf::now(), "Go on."));
+            assert!(!s.runs(of, PUSH), "{of}: a turn into which they came");
+            s.guard.not_given(TAB, at);
+            s.owner("next");
+            assert!(s.runs("next", PUSH) && !s.runs(of, PUSH), "{of}: it stays that");
+        }
+    }
+
     #[test]
     fn a_turn_of_a_persona_does_not_touch_the_record_of_its_session() {
         let s = Set::new("guard-own", false);

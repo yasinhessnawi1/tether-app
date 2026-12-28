@@ -166,6 +166,11 @@ pub(super) mod tests {
         json!({ "kind": "task-notification", "producer": "session-task" })
     }
 
+    /// Words that Claude has put into the turn that ran.
+    pub fn into(origin: Value, at: u64, words: &str) -> String {
+        json!({ "parentUuid": "u", "isSidechain": false, "type": "attachment", "attachment": { "type": "queued_command", "prompt": words, "origin": origin }, "uuid": "v", "timestamp": crate::sessions::iso(at), "sessionId": "s" }).to_string() + "\n"
+    }
+
     fn kinds(r: &Record) -> (Option<Kind>, Vec<Kind>, bool) {
         (r.own.as_ref().map(|s| s.kind), r.before.iter().map(|s| s.kind).collect(), r.twice)
     }
