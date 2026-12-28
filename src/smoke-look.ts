@@ -3931,7 +3931,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     stays("after another tab");
     await calm();
     await click(words());
-    // Pressed as a keyboard does it: the other way puts a character into the field.
+    // WebKit puts a sign that nobody sees into the field for this key.
     await hand("hold " + KEY.end + " 1");
     await hand("type bour");
     await click(one(".tk-card .tk-acts .btn-primary", "Send"));

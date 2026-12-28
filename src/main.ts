@@ -62,6 +62,7 @@ import { HERE, MOST_APART, Once, SIZES, nextSize, type Here, type Step } from ".
 import { IS_MAC } from "./platform";
 import { sizePage } from "./remote/pages";
 import { atPrompt, besideOf, type Doing } from "./ui/signs";
+import { noUnseen } from "./ui/unseen";
 import { ROOM, keyOf } from "./waits/pure";
 import { PERSON, answered, as, asNow, byMenu, watchHands, who } from "./ui/who";
 
@@ -1744,6 +1745,8 @@ function start(): void {
     const t = e.target instanceof Element ? e.target : null;
     if (!t?.closest("input, textarea, [contenteditable=true], .cm-content, .xterm")) e.preventDefault();
   });
+
+  noUnseen();
 
   const editorForSmoke = { count: () => (editor ? editor.count() : 0) };
   void restored.then(() => finish({ ctx, claude: claudeTabs, shell: shellTabs, editor: editorForSmoke, hush: messages.empty, said: () => messages.since(0) }));

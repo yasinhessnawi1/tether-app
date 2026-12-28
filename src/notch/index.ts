@@ -6,6 +6,7 @@ import { clear, h } from "../dom";
 import { lookAgain, onContrast } from "../look";
 import { icon, sign } from "../ui/icons";
 import { onlyStill } from "../ui/still";
+import { noUnseen } from "../ui/unseen";
 import { answers, details, DOUBT, first, folder, level, linesBelow, meant, meantFor, putAnswer, putKey, questionsOf, isAsk, isForm, isOld, isWritten, replyOf, resting, restKey, signFor, tail, talkTo, visible, wants, waysOf, where, writtenOf, yesOrNo, type Ask, type Limits, type NotchState, type Put, type Question, type Talk, type Way } from "./pure";
 
 /** A card that has just come cannot be answered yet: the click was meant for what was there before. */
@@ -13,6 +14,7 @@ const CALM_MS = 600;
 
 const root = document.getElementById("notch")!;
 // Drawn anew each time: a button is the same one while it says the same about the same question.
+noUnseen();
 const watch = onlyStill(root, ".nt-option, .nt-answer, .nt-main", (b) => shown + " " + b.textContent);
 let state: NotchState = { asks: [], waiting: [], put: [], limits: [], talk: null, sessions: [], seen: false };
 let chosen = new Map<string, string[]>();
