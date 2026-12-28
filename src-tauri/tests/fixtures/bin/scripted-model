@@ -85,7 +85,10 @@ def these(body, names):
             done += b["type"] == "tool_use"
     shell = next((n for n in ("Bash", "PowerShell") if n in names), None)
     if steps and shell and done < len(steps):
-        return dict(type="tool_use", id="toolu_these%06d" % next(ids), name=shell, input={"command": steps[done], "description": "A step"})
+        step = steps[done]
+        if "AGENT " in step:
+            return dict(type="tool_use", id="toolu_these%06d" % next(ids), name="Agent", input={"description": "Helps", "prompt": "Run these: " + json.dumps(step.split("AGENT ")[1].split("; ")), "subagent_type": "general-purpose", "run_in_background": step.startswith("BG")})
+        return dict(type="tool_use", id="toolu_these%06d" % next(ids), name=shell, input={"command": step.removeprefix("BG "), "description": "A step", "run_in_background": step.startswith("BG")})
     return dict(type="text", text="These are done.") if steps and done == len(steps) else None
 
 
@@ -98,6 +101,8 @@ def answer(body):
         new[:0] = [{"type": "text", "text": m["content"]}] if isinstance(m["content"], str) else m["content"]
     text = "\n".join(words(new))
     names = [t["name"] for t in body.get("tools", [])]
+    if "<task-notification" in text and not any(b["type"] == "tool_result" for b in new) and "Bash" in names:
+        return dict(type="tool_use", id="toolu_after%06d" % next(ids), name="Bash", input={"command": "true after-the-notice", "description": "A step"})
     own = (tether(body, new, names) if len(sys.argv) > 1 else None) or these(body, names)
     if own:
         return own
