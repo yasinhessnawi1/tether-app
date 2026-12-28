@@ -148,8 +148,7 @@ mod tests {
         }
         fn program(&self, at: &Path, says: &str) {
             std::fs::create_dir_all(at.parent().unwrap()).unwrap();
-            std::fs::write(at, format!("#!/bin/sh\necho {says}\n")).unwrap();
-            std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::util::write_program(at, &format!("#!/bin/sh\necho {says}\n"));
         }
         /// The folders of the home that are looked in, after those of the system.
         fn path(&self, own: &[&str]) -> String {
