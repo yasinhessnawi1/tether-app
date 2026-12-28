@@ -20,8 +20,8 @@ import { type Box, gist, leftOf, type LookPart } from "./smoke-rules";
 import { CAREFUL_MS } from "./terminal/gate";
 import { as } from "./ui/who";
 
-/** `show_questions` in app.rs stops before it opens the way in for a session's questions and tools, unless it is on a Mac. */
-const NO_DOOR = "only on a Mac the window hears its own sessions' questions and tools, so far";
+/** Off the Mac the app opens its way in for questions and tools with `lent::open`, and a smoke run leaves that out. */
+const NO_DOOR = "the window run opens no way in for questions off the Mac; the app itself does";
 
 export interface LookEnv { hand: string | null; pictures: string | null; cwd: string; page: string | null; /** null: all of it */ part: LookPart | null; /** The rest of the screen may be shown: nobody works at it. */ screen: boolean }
 
@@ -2528,7 +2528,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
   });
 
   await check("the agents", async () => {
-    if (!IS_MAC) throw new Skip(NO_DOOR);
+    if (!IS_MAC) throw new Skip("only a Mac keeps rooms");
     const app = await api.appEnv("TETHER_SMOKE_APP");
     const [map, colours] = ["Draw the garden map", "Give every plant its colour"];
     for (const title of [map, colours]) if (!shown(".lay-claude .term-tab").some((e) => e.textContent?.includes(title))) await open(title);
