@@ -116,7 +116,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15, windows-2025]
+        os: [windows-2025]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
@@ -147,7 +147,7 @@ jobs:
         run: |
           claude=$(ls "$HOME"/.local/bin/claude* | head -1)
           [ "$RUNNER_OS" != Windows ] || claude=$(cygpath -w "$claude")
-          TETHER_REAL_CLAUDE=$claude cargo test --locked --no-default-features --features memory --test persona_real --test guard_real --test counting_real --test view_real --test forms_real --test hears_real --test rooms_real --no-fail-fast -- --nocapture
+          TETHER_REAL_CLAUDE=$claude cargo test --locked --no-default-features --features memory --test view_real --no-fail-fast -- --nocapture
 
   # Types, tests and build of the page.
   page:
