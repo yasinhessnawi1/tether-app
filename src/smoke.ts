@@ -442,7 +442,7 @@ export async function runSmoke(mode: string, hd: SmokeHandles): Promise<void> {
         await mouse(async () => {
           const rows = () => Array.from(document.querySelectorAll<HTMLElement>(".lay-shell .xterm-rows > div"));
           const line = () => rows().find((r) => (r.textContent ?? "").startsWith(path.slice(0, 40)));
-          if (!(await until(() => !!line(), 5000))) throw new Error("the path was not printed; screen: " + gist(hd.shell!.screenText()));
+          if (!(await until(() => !!line(), 5000))) throw new Error("the path was not printed; screen: " + gist(hd.shell!.screenText(), 14));
           await sleep(300);
           const at = line()!.getBoundingClientRect();
           const target = document.querySelector<HTMLElement>(".lay-shell .xterm-screen")!;
@@ -992,7 +992,7 @@ async function viewerFiles(
       "<!doctype html><html><body><h1>Project fixture</h1><script>",
       "var r = { tetherSmoke: 2, ran: true, inside: '', network: '', parent: 'open', peers: window.RTCPeerConnection || window.webkitRTCPeerConnection ? 'open' : 'closed' };",
       "try { void parent.document.title } catch (_) { r.parent = 'closed' }",
-      "document.addEventListener('securitypolicyviolation', function (e) { if (/^connect-src|^default-src/.test(e.effectiveDirective)) { r.network = 'blocked'; done(); } });",
+      "document.addEventListener('securitypolicyviolation', function (e) { r.why = (r.why || '') + ' ' + e.effectiveDirective + ' refused ' + e.blockedURI + ' by ' + e.originalPolicy; if (/^connect-src|^default-src/.test(e.effectiveDirective)) { r.network = 'blocked'; done(); } });",
       "function done() { if (!r.inside || !r.network || r.sent) return; r.sent = 1; parent.postMessage(r, '*');",
       "  var a = document.createElement('a'); a.href = '../STATE.md'; document.body.append(a); a.click();",
       "  setTimeout(function () { location = 'evil.html' }, 300); }",
@@ -1036,7 +1036,11 @@ async function viewerFiles(
         tab: document.querySelector(".ed-tab.is-active .ed-tab-name")?.textContent ?? "",
         line: line(),
       });
-      if (!v.ok) throw new Error(v.why);
+      if (!v.ok) {
+        const inside = folderUrl(api.fileUrl("/"), dir) + "inside.svg";
+        const here = await fetch(inside).then((a) => "answers " + a.status, String);
+        throw new Error(v.why + "; its policy: " + ((report as { why?: string } | null)?.why ?? "said nothing") + "; to Tether's own page " + inside + " " + here);
+      }
     } finally {
       window.removeEventListener("message", onMessage);
     }
