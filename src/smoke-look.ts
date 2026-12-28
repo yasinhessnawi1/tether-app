@@ -36,6 +36,13 @@ const one = (sel: string, text?: string): HTMLElement => {
 const must = async (what: () => boolean, why: string | (() => string), ms = 5000): Promise<void> => {
   if (!(await until(what, ms))) throw new Error(typeof why === "string" ? why : why());
 };
+/** Where the parts of the cards stand, for a failure that a picture taken later does not show. */
+const cardsAt = (): string => {
+  const at = (e: HTMLElement) => { const r = e.getBoundingClientRect(); return Math.round(r.top) + "-" + Math.round(r.bottom); };
+  const parts = [".tk", ".tk-body", ".tk-foot", ".tk-cards", ".tk-card", ".tk-pre", ".tk-more", ".tk-own", ".tk-acts", ".tk-box"].map((s) => s + " " + shown(s).map(at).join());
+  const c = shown(".tk-cards")[0];
+  return [...parts, c ? "scroll " + [c.scrollTop, c.clientHeight, c.scrollHeight].join("/") : "", ...shown(".tk-card button, .tk-card input").map((b) => gist(b.textContent || (b as HTMLInputElement).value) + " " + at(b) + (b.matches(".is-moving") ? " moving" : "") + (b.matches(":disabled") ? " off" : ""))].join("; ");
+};
 const named = (el: Element | null): string => (el ? el.tagName.toLowerCase() + (el.className ? "." + String(el.className).split(" ").join(".") : "") : "nothing");
 
 // Key codes of a Mac.
@@ -3749,12 +3756,16 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       const inSight = (size: string) => {
         const ends = (e: HTMLElement) => e.getBoundingClientRect().bottom;
         const out = ends(one(".tk-box")) > ends(page()) + 1 ? one(".tk-box") : [...page().querySelectorAll<HTMLElement>(".tk-card .btn")].find((e) => ends(e) > ends(one(".tk-cards")) + 1);
-        if (out) throw new Error("in the " + size + " window the plan pushes out of sight: " + named(out));
+        return out ? "in the " + size + " window the plan pushes out of sight: " + named(out) + "; " + cardsAt() : "";
       };
-      inSight("large");
+      const sees = async (size: string) => {
+        const [first] = [inSight(size), await sleep(500)];
+        if (first) throw new Error(first + " ;; half a second later: " + (inSight(size) || "in sight, " + cardsAt()));
+      };
+      await sees("large");
       await picture("dark-page-plan");
       await resize(SMALL);
-      inSight("small");
+      await sees("small");
       await picture("dark-page-plan-small");
       await resize(LARGE);
       await sleep(CAREFUL_MS + 200);
@@ -3861,7 +3872,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await must(() => !!card() && !!page(), () => "no card on the page for " + tool + "; the last lines: " + gist(claude.screenText().trim().split("\n").slice(-8).join("\n"), 8), 10000);
       await calm();
     };
-    const arrives = (what: string) => must(() => !card() && heard().includes(what), () => what + " did not arrive; screen: " + gist(claude.screenText()), 15000);
+    const arrives = (what: string) => must(() => !card() && heard().includes(what), () => what + " did not arrive; " + cardsAt() + "; the line says " + JSON.stringify(shown(".tk-note-line").map((e) => e.textContent)) + "; the end of the screen: " + gist(claude.screenText().slice(-900), 14), 15000);
     const ask = (question: string, multiSelect: boolean, ...labels: string[]) => ({ question, header: "", multiSelect, options: labels.map((label) => ({ label, description: "" })) });
 
     // No, with the reason. Never a yes.
