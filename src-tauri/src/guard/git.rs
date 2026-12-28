@@ -679,7 +679,9 @@ fn unfiltered(at: &Path, within: Duration) -> Option<Vec<String>> {
 
 /// What Git says there. None: it failed, or took too long. All that the guard, the card and a persona ask goes this way.
 /// Nobody has asked for this look, so no program runs that the repository names: no hook, nothing that watches or
-/// changes its files, nothing that checks a signature, and nothing that fetches what is missing.
+/// changes its files, nothing that checks a signature, and nothing that fetches what is missing. The one question to
+/// the other side goes the way that a push would go, with the person's own login, but through no program that stands in
+/// place of an address.
 pub(crate) fn said(at: &Path, args: &[&str], input: Option<&[u8]>, within: Duration) -> Option<Vec<u8>> {
     let begun = Instant::now();
     let mut c = Command::new("git");
@@ -691,8 +693,9 @@ pub(crate) fn said(at: &Path, args: &[&str], input: Option<&[u8]>, within: Durat
         }
     }
     let within = within.saturating_sub(begun.elapsed());
+    let ways = if args.first() == Some(&"ls-remote") { "file:git:http:https:ssh" } else { "none" };
     // With these two set otherwise it would not name all that has changed.
-    c.env("GIT_ALLOW_PROTOCOL", "none").args(["-c", "diff.relative=false", "-c", "log.showRoot=true"]).args(args).current_dir(at).env("GIT_OPTIONAL_LOCKS", "0").env("GIT_TERMINAL_PROMPT", "0").env("GIT_NO_REPLACE_OBJECTS", "1");
+    c.env("GIT_ALLOW_PROTOCOL", ways).args(["-c", "diff.relative=false", "-c", "log.showRoot=true"]).args(args).current_dir(at).env("GIT_OPTIONAL_LOCKS", "0").env("GIT_TERMINAL_PROMPT", "0").env("GIT_NO_REPLACE_OBJECTS", "1");
     let (ok, out, _) = crate::ssh::run_with_timeout(c, input, within).ok()?;
     ok.then_some(out)
 }
@@ -1454,7 +1457,7 @@ pub(super) mod tests {
         names(&at, &program);
         std::fs::remove_file(&ran).unwrap();
         let missing = "0000000000000000000000000000000000000001";
-        let looks: [&[&str]; 3] = [&["status", "--porcelain"], &["log", "-1", "--format=%B"], &["ls-tree", missing]];
+        let looks: [&[&str]; 4] = [&["status", "--porcelain"], &["log", "-1", "--format=%B"], &["ls-tree", missing], &["ls-remote", "gone"]];
         for (n, look) in looks.iter().enumerate() {
             for (m, file) in [at.join("a"), inner.join("c")].iter().enumerate() {
                 touch(file, 1_000_000 + (n * 2 + m) as u64);
