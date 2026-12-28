@@ -164,6 +164,40 @@ fn trusts(p: &mut Page) {
     }
 }
 
+/// One Ctrl+C of the person never ends Claude: not at its prompt, and in an answer it stops that alone.
+fn ctrl_c(p: &mut Page) {
+    p.ptys.write(&p.tab, b"\x03").unwrap();
+    // It says "press again to exit" for a moment.
+    std::thread::sleep(Duration::from_secs(4));
+    p.rests("the prompt after Ctrl+C");
+    p.answered("After one Ctrl+C");
+    assert_eq!(p.say("Tell me word by word"), Outcome::Sent);
+    p.until("the first words", 30, |f, _| f.state == State::Answers);
+    std::thread::sleep(Duration::from_secs(3));
+    let from = Instant::now();
+    p.ptys.write(&p.tab, b"\x03").unwrap();
+    p.rests("the prompt after Ctrl+C in an answer");
+    // The whole answer takes much longer.
+    assert!(from.elapsed() < Duration::from_secs(10), "it was not stopped: {:?}", from.elapsed());
+    std::thread::sleep(Duration::from_secs(4));
+    p.answered("After Ctrl+C in an answer");
+}
+
+fn ctrl_c_twice(mut p: Page) {
+    trusts(&mut p);
+    for _ in 0..2 {
+        p.ptys.write(&p.tab, b"\x03").unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    let from = Instant::now();
+    while !matches!(p.ptys.doing(&p.tab), None | Some(Doing::Ended)) {
+        assert!(from.elapsed() < Duration::from_secs(15), "two did not end it: {}", p.words());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    eprintln!("{:6.1} s  two of them end it", p.since.elapsed().as_secs_f32());
+    p.ptys.kill_all();
+}
+
 fn with_the_mod(mut p: Page, work: &Path) {
     trusts(&mut p);
     p.until("the mod", 20, |f, _| f.live);
@@ -598,6 +632,7 @@ fn the_page_and_the_real_claude() {
     p.rests("the prompt after Stop");
     assert_eq!(stopped, Outcome::Stopped, "it had begun to speak: {:#?}", p.rows);
     p.answered("And on");
+    ctrl_c(&mut p);
 
     // A command stands there until the person presses Enter. Then the box counts as empty again.
     assert_eq!(p.say("/context"), Outcome::Stands);
@@ -633,6 +668,7 @@ fn the_page_and_the_real_claude() {
     assert_eq!(p.say("Beside it"), Outcome::Typed);
 
     p.ptys.kill_all();
+    ctrl_c_twice(opened(&work));
     #[cfg(unix)]
     started_again(opened(&work), &root);
 

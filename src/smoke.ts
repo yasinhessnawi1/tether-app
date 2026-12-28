@@ -52,6 +52,7 @@ import { emit } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api } from "./api";
 import type { AppCtx } from "./ctx";
+import { folderUrl } from "./viewer/pure";
 import { claudeScreenVerdict, editorVerdict, gist, lookPart, pageVerdict, parseModes, previewVerdict, type OwnPageReport, type PreviewReport } from "./smoke-rules";
 
 interface TabsForSmoke {
@@ -788,7 +789,7 @@ async function viewerFiles(
     await api.fsWriteText("local", need() + "/outside.svg", svg);
     await api.fsWriteText("local", dir + "-inside.svg", svg); // a sibling whose name starts like the folder's
     // The form the preview's own base URL has: one URL segment per folder.
-    const assetUrl = (p: string) => api.fileUrl("/").replace(/%2F$/i, "/") + p.split("/").map(encodeURIComponent).join("/");
+    const assetUrl = (p: string) => folderUrl(api.fileUrl("/"), p).slice(0, -1);
     const outside = assetUrl(need() + "/outside.svg");
     const sibling = assetUrl(dir + "-inside.svg");
     const page = [

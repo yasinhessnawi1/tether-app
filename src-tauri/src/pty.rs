@@ -4489,8 +4489,12 @@ mod windows_tests {
 
     impl Run {
         fn start(line: &str) -> Run {
-            let mut cmd = CommandBuilder::new("cmd.exe");
-            cmd.args(["/d", "/q", "/c", line]);
+            Run::of("cmd.exe", &["/d", "/q", "/c", line])
+        }
+
+        fn of(program: &str, args: &[&str]) -> Run {
+            let mut cmd = CommandBuilder::new(program);
+            cmd.args(args);
             cmd.env_clear();
             for (k, v) in util::base_env() {
                 cmd.env(k, v);
@@ -4642,6 +4646,40 @@ mod windows_tests {
         // Closing the tab ends what runs in it.
         run.mgr.kill(&run.id).unwrap();
         assert!(gone(pid));
+    }
+
+    #[test]
+    fn ctrl_c_stops_a_program_also_in_a_tether_that_was_started_without_it() {
+        // SAFETY: only takes numbers. As in a program that `os::spawn_free` has started.
+        unsafe { windows_sys::Win32::System::Console::SetConsoleCtrlHandler(None, 1) };
+        let mut run = Run::start("ping -n 60 127.0.0.1");
+        run.pump(20, |r| r.text().contains("TTL="));
+        assert!(run.text().contains("TTL="), "{:?}", run.text());
+        run.mgr.write(&run.id, b"\x03").unwrap();
+        run.pump(20, |_| false);
+        assert!(run.exit.is_some(), "it goes on: {:?}", run.text());
+    }
+
+    #[test]
+    fn ctrl_c_stops_what_a_shell_runs_and_what_that_runs_and_the_shell_stays() {
+        // SAFETY: only takes numbers.
+        unsafe { windows_sys::Win32::System::Console::SetConsoleCtrlHandler(None, 1) };
+        let mut run = Run::of("powershell.exe", &["-NoLogo", "-NoProfile"]);
+        run.pump(60, |r| r.text().contains("PS "));
+        for (n, line) in ["ping -n 60 127.0.0.1", "cmd /d /c cmd /d /c ping -n 60 127.0.0.1"].into_iter().enumerate() {
+            let from = run.text().len();
+            run.mgr.write(&run.id, format!("{line}\r").as_bytes()).unwrap();
+            run.pump(30, |r| r.text()[from..].contains("TTL="));
+            assert!(run.text()[from..].contains("TTL="), "{line} did not start: {:?}", run.text());
+            run.mgr.write(&run.id, b"\x03").unwrap();
+            std::thread::sleep(Duration::from_millis(500));
+            // As a sum: what is typed is on the screen too.
+            run.mgr.write(&run.id, format!("echo stands-$({n}+40)-\r").as_bytes()).unwrap();
+            let want = format!("stands-{}-", n + 40);
+            run.pump(20, |r| r.text().contains(&want));
+            assert!(run.exit.is_none() && run.text().contains(&want), "{line}: {:?}, {:?}", run.exit, run.text());
+        }
+        run.mgr.kill(&run.id).unwrap();
     }
 
     #[test]
