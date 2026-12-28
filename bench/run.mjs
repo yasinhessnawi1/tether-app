@@ -8,7 +8,8 @@ import { Model } from "./model.mjs";
 
 const OUT = path.join(HERE, "out");
 const all = fs.readdirSync(path.join(HERE, "trials")).filter((f) => f.endsWith(".mjs")).map((f) => f.slice(0, -4)).sort();
-const wanted = process.argv.slice(2).length ? process.argv.slice(2) : all;
+const onlyNamed = (name) => /^export const onlyNamed = true/m.test(fs.readFileSync(path.join(HERE, "trials", `${name}.mjs`), "utf8"));
+const wanted = process.argv.slice(2).length ? process.argv.slice(2) : all.filter((name) => !onlyNamed(name));
 fs.mkdirSync(OUT, { recursive: true });
 const what = { version: version(), system: `${process.platform} ${os.release()} ${process.arch}`, cpus: os.cpus().length };
 console.log(what);

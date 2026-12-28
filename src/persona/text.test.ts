@@ -10,7 +10,7 @@ const look: Look = {
 };
 const of = (t: string, l = look) => html(t, l);
 /** The page's own words for a reference. */
-const short = (t: string) => t.replace(/<span class="psn-ref-in"><span class="psn-ref[^"]*" data-ref="([^"]+)" title="[^"]*">([^<]*)<\/span>([^<]*)<\/span>/g, "{$1|$2}$3");
+const short = (t: string) => t.replace(/<span class="psn-ref-in[^"]*"><span class="psn-ref[^"]*" data-ref="([^"]+)" title="[^"]*">([^<]*)<\/span>([^<]*)<\/span>/g, "{$1|$2}$3");
 const refs = (t: string) => (t.match(/data-ref="/g) ?? []).length;
 
 describe("a reference in an answer", () => {
@@ -148,5 +148,12 @@ describe("an answer that grows", () => {
     expect([held("Beds\n-"), held("Beds\n1."), held("Beds\n##"), held("Beds\n```t"), held("a **"), held("a **b"), held("a `b"), held("a [q-12"), held("a [b"), held("a [b](htt"), held("a q-12"), held("| a |\n|--"), held("| a |\n")]).toEqual(["Beds\n", "Beds\n", "Beds\n", "Beds\n", "a ", "a **b**", "a `b`", "a ", "a b", "a b", "a ", "", ""]);
     expect(held("```\n- a\n-")).toBe("```\n- a\n-");
     expect(held("```\na\n``")).toBe("```\na\n");
+  });
+});
+
+describe("two in one bracket", () => {
+  it("stand apart, and one alone has no room of its own", () => {
+    const pairs = (t: string) => (of(t).match(/is-pair/g) ?? []).length;
+    expect([pairs("Both wait [q-12ab, s-41c0]."), pairs("It waits [q-12ab]."), pairs("It waits [q-12ab] and rests [s-41c0].")]).toEqual([1, 0, 0]);
   });
 });

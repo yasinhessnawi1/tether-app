@@ -14,6 +14,9 @@ every file in `trials/` is played, in four jobs for each system. What came of th
 as `bench-<system>-<n>`: `found.json` is the answer, beside it are every event with its time, the screens
 and the transcripts.
 
+`26-race` runs only when it is named (`trials=26-race`): it measures how fast Claude Code takes a digit, no rule of Tether
+rests on that, and its many moments make it slow and touchy on a busy machine.
+
 | | |
 |---|---|
 | `run.mjs` | plays the trials |
