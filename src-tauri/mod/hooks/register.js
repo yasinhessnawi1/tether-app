@@ -221,9 +221,14 @@ async function obey($, order) {
     // A question of the person beside the talk. A copy answers it, and nothing of it stays here. It may take minutes, so it
     // is not waited for: other orders go on.
     case 'beside': {
-      if (typeof $.model?.fork !== 'function') return { error: 'no fork' }
       const { name, prompt } = order
-      Promise.resolve($.model.fork({ prompt })).then(
+      let asked
+      try {
+        asked = $.model.fork({ prompt })
+      } catch {
+        return { error: 'no fork' }
+      }
+      Promise.resolve(asked).then(
         r => note($, 'beside', r?.isAnswered ? { name, text: String(r.text ?? '').slice(0, 100000) } : { name, why: short(String(r?.reason ?? ''), 300) }),
         error => note($, 'beside', { name, why: short(String(error?.message ?? error), 300) }),
       )
