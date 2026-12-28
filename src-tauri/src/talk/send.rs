@@ -594,20 +594,36 @@ fn speak(w: &mut impl World, key: &[u8], held: &dyn Fn() -> bool) -> (usize, Opt
     (n, None)
 }
 
+/// How far Claude is with the words, once the key is let go.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Rest {
+    Writes,
+    Quiet,
+    /// Its lines never said that it listens, so they do not say either when it is over.
+    Unsure,
+    /// Nobody is there to have them.
+    Gone,
+}
+
 /// Takes the words out of Claude's box once they no longer change. None: they stay there.
-/// `quiet`: Claude writes nothing down any more. `page`: somebody is there to have them.
-fn words(w: &mut impl World, quiet: &dyn Fn() -> bool, page: &dyn Fn() -> bool) -> Option<String> {
+fn words(w: &mut impl World, rest: &dyn Fn() -> Rest) -> Option<String> {
     let (mut was, mut same) = (w.box_text()?, 0);
     for _ in 0..WORDS_MS / PASTE_MS {
         w.wait(PASTE_MS);
         let is = w.box_text()?;
         same = if is == was { same + 1 } else { 0 };
         was = is;
-        if same >= 2 && quiet() {
+        let long = same * PASTE_MS;
+        if match rest() {
+            Rest::Gone => return None,
+            Rest::Quiet => same >= 2,
+            Rest::Unsure => long >= if was.trim().is_empty() { 3000 } else { 1200 },
+            Rest::Writes => false,
+        } {
             break;
         }
     }
-    if same < 2 || !page() || matches!(w.state(), State::Asks | State::Ended) {
+    if same < 2 || rest() == Rest::Gone || matches!(w.state(), State::Asks | State::Ended) {
         return None;
     }
     if !was.is_empty() && (w.fill("") != Fill::Done || !w.box_text()?.is_empty()) {
@@ -880,7 +896,7 @@ pub(super) fn press_voice(ptys: &PtyManager, tab: &str, file: PathBuf, held: &su
     if n == 0 {
         return Ok(Spoken { why, text: Some(String::new()), sent: false });
     }
-    let text = words(&mut w, &|| held.quiet(), &|| held.page());
+    let text = words(&mut w, &|| held.rest());
     let sent = text.as_deref() == Some("") && ptys.doors().submitted(tab, |_| true);
     Ok(Spoken { why, text, sent })
 }
@@ -1349,7 +1365,7 @@ mod tests {
         assert_eq!((&at[..3], p.pressed.iter().all(|(_, k)| k == b" ")), (&[0, 250, 300][..], true));
         assert!(at.len() > 8 && at.last() < Some(&1000), "{at:?}");
         assert!(p.touched, "something stands there");
-        assert_eq!((words(&mut p, &|| true, &|| true).as_deref(), p.boxed.as_deref(), p.touched), (Some("water the beds"), Some(""), false));
+        assert_eq!((words(&mut p, &|| Rest::Quiet).as_deref(), p.boxed.as_deref(), p.touched), (Some("water the beds"), Some(""), false));
         // Nobody holds it any more by the time it could begin.
         let mut p = speaks();
         assert_eq!((speak(&mut p, b" ", &|| false), p.pressed.len(), p.touched), ((0, None), 0, false));
@@ -1379,15 +1395,24 @@ mod tests {
     #[test]
     fn words_that_nobody_can_have_stay_where_they_are() {
         let said = || Play { touched: true, boxed: Some("water".into()), ..with_mod() };
-        for (mut p, page) in [
-            (said(), false),
-            (Play { states: vec![(0, State::Asks)], ..said() }, true),
-            (Play { fill: Some(Fill::Dialog), ..said() }, true),
+        for (mut p, rest) in [
+            (said(), Rest::Gone),
+            (Play { states: vec![(0, State::Asks)], ..said() }, Rest::Quiet),
+            (Play { fill: Some(Fill::Dialog), ..said() }, Rest::Quiet),
         ] {
-            assert_eq!((words(&mut p, &|| true, &|| page), p.boxed.as_deref(), p.touched), (None, Some("water"), true));
+            assert_eq!((words(&mut p, &|| rest), p.boxed.as_deref(), p.touched), (None, Some("water"), true));
         }
+        // The next page must not wait for it.
         let mut p = said();
-        assert_eq!(words(&mut p, &|| false, &|| true).as_deref(), Some("water"), "nobody says that it is over, but nothing changes any more");
+        words(&mut p, &|| Rest::Gone);
+        assert!(p.now <= PASTE_MS, "{}", p.now);
+        // With lines that say nothing of it, the box alone tells, and a moment more is waited.
+        let mut p = said();
+        assert_eq!((words(&mut p, &|| Rest::Unsure).as_deref(), p.now), (Some("water"), 1200));
+        let mut p = Play { boxed: Some("   ".into()), ..said() };
+        assert_eq!((words(&mut p, &|| Rest::Unsure).as_deref(), p.now, p.boxed.as_deref()), (Some(""), 3000, Some("")));
+        let mut p = said();
+        assert_eq!(words(&mut p, &|| Rest::Writes).as_deref(), Some("water"), "nobody says that it is over, but nothing changes any more");
         assert!(p.now >= WORDS_MS);
     }
 

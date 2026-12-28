@@ -182,9 +182,11 @@ mod mac {
 }
 
 /// The page is loaded anew: nobody holds anything any more.
-pub fn page_gone() {
+pub fn page_gone(app: &AppHandle) {
     #[cfg(target_os = "macos")]
-    mac::gone();
+    let _ = app.run_on_main_thread(mac::gone);
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
 }
 
 /// "start", "held" again and again while the person holds the button, "stop" when they let go, and "cancel".

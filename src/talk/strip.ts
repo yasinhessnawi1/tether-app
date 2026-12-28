@@ -10,7 +10,7 @@ export interface Choice { digit: number; says: string }
 export interface Strip {
   above: Line[];
   below: Line[];
-  /** All that stands below, also what `below` leaves out. */
+  /** All of the text below, also what `below` leaves out. */
   foot: string;
   /** The digits that the note takes. */
   choices: Choice[];
@@ -39,8 +39,6 @@ export function choicesOf(s: string): Choice[] {
 const KNOWN = [
   /^\S+\s+(manual|plan|auto|accept edits|bypass permissions|default) mode( on)?$/i, /^\S+\s+(accept edits|bypass permissions) on$/i,
   /^\d+ (background tasks?|shells?|agents?|local agents?|monitors?|bashes)$/i, /^[←→↑↓] (for|to)\b/, /^[←→↑↓] to…$/, /^enter to view/i, /^shift\+tab/i, /^esc to interrupt$/i, /^\? for shortcuts$/, /^ctrl\+\S+ to /i,
-  // The button Speak says it, and a line that comes would move that button away from under the finger.
-  /^(listening|transcribing|processing)\W*$/i, /^keep holding\W*$/i,
 ];
 const known = (s: string): boolean => KNOWN.some((k) => k.test(s.replace(/\s*\((shift\+tab|ctrl\+\S+|esc)[^)]*\)$/i, "").trim()));
 const EFFORT = /(^|\s{2,})\S \S+ · \/effort\s*$/;

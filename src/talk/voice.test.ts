@@ -121,11 +121,14 @@ describe("speaking through Claude's voice", () => {
     const { b } = await page();
     b.fire("pointerdown");
     await pass(4200);
-    expect(back.said).toContain("go");
+    expect([back.said.includes("go"), says.at(-1)]).toEqual([false, "Claude Code does not say that it listens."]);
+    // In other words than the known ones it may have listened: the box tells then.
+    b.fire("pointerup");
+    await pass(700);
+    expect([back.said.includes("unsure"), back.said.includes("quiet")]).toEqual([true, false]);
     back.done(spoken({ text: "" }));
     await flush();
-    expect(says.at(-1)).toMatch(/did not begin to listen/);
-    b.fire("pointerup");
+    expect(says.at(-1)).toMatch(/does not say that it listens\. It may say why/);
     for (const [got, want] of [[{ why: "asks", text: "" }, /asks something/], [{ text: null }, /stands in Claude's own box/], [{ text: "", sent: true }, /sent it by itself/]] as const) {
       b.fire("pointerdown");
       await flush();

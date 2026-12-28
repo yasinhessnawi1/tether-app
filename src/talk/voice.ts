@@ -40,13 +40,14 @@ const ENDED: Partial<Record<Outcome, string>> = {
   ended: "This session has ended.",
   busy: "Something else is being said to this session.",
 };
+const UNHEARD = "Claude Code does not say that it listens.";
 const NONE = "Tether has no voice of its own on this computer.";
 
 const LISTENS = /listening/i;
 /** It hears, or writes down what it has heard. */
 const AT_IT = /listening|keep holding|transcribing|processing|● ?rec\b/i;
 const TICK_MS = 100;
-/** Claude has not begun to listen by then. */
+/** Claude has not said by then that it listens. */
 const DEAF_MS = 4000;
 const QUIET_MS = 500;
 /** With no lines to read. */
@@ -55,7 +56,7 @@ const LAST_WORDS_MS = 3000;
 const LONGEST_MS = 120_000;
 
 interface News { id: number; stage: "permission" | "words" | "failed"; text: string; done: boolean }
-interface Run { id: number; own: boolean; ending: boolean; since: number; heard: boolean; quiet: number; ticks: number; text: string; timer: number; over(): void }
+interface Run { id: number; own: boolean; ending: boolean; since: number; heard: boolean; seen: boolean; quiet: number; ticks: number; text: string; timer: number; over(): void }
 
 /** Each is told apart by its number, also after a reload. */
 let last = 0;
@@ -130,6 +131,7 @@ export class Voice {
     this.call.hidden = !can || !["hold", "off", "tap", "sends", "key"].includes(can);
     button.hidden = !can;
     button.textContent = run ? (run.ending ? "Writing" : run.heard ? "Listening" : "Keep holding") : "Speak" + (which ? ` (${which})` : "");
+    button.setAttribute("aria-pressed", String(!!run && !run.ending));
     button.classList.toggle("is-on", !!run && !run.ending && run.heard);
     const why = can && can !== "hold" ? WHY[can] + " " : "";
     button.title = which === "Claude" ? "Hold it and speak, or hold Space in the empty box. Claude Code sends the sound to Anthropic, which writes it down. Nothing is sent to Claude before you press Send."
@@ -171,7 +173,7 @@ export class Voice {
   private start(own: boolean, tick: (r: Run) => void): Run {
     this.hands.say("");
     last = Math.max(Date.now(), last + 1);
-    const run: Run = { id: last, own, ending: false, since: Date.now(), heard: false, quiet: 0, ticks: 0, text: "", timer: 0, over: () => {} };
+    const run: Run = { id: last, own, ending: false, since: Date.now(), heard: false, seen: false, quiet: 0, ticks: 0, text: "", timer: 0, over: () => {} };
     run.timer = window.setInterval(() => {
       run.ticks++;
       if (!run.ending && (Date.now() - run.since > LONGEST_MS || !this.hands.front())) this.end();
@@ -208,26 +210,28 @@ export class Voice {
 
   private claudes(): void {
     const { hands } = this;
-    let deaf = false;
+    let told = false;
     const run = this.start(false, (r) => {
       const says = hands.footer();
       if (!r.ending && LISTENS.test(says ?? "") && !r.heard) {
         r.heard = true;
         this.draw();
       }
-      if (!r.ending && !r.heard && Date.now() - r.since > DEAF_MS) {
-        deaf = true;
-        this.end();
+      if (AT_IT.test(says ?? "")) r.seen = true;
+      // It may listen all the same, in words that are not known here: the person sees this and goes on or not.
+      if (!r.ending && !r.seen && !told && Date.now() - r.since > DEAF_MS) {
+        told = true;
+        hands.say(UNHEARD);
       }
       r.quiet = r.ending && !AT_IT.test(says ?? "") ? r.quiet + TICK_MS : 0;
-      const what = !r.ending ? "held" : r.quiet >= (says === null ? UNSEEN_MS : QUIET_MS) ? "quiet" : "go";
+      const what = !r.ending ? "held" : r.quiet < (says === null ? UNSEEN_MS : QUIET_MS) ? "go" : r.seen ? "quiet" : "unsure";
       // The first word of it may have been too early, so it is said again.
       if (r.ending || r.ticks % 3 === 0) void api.talkVoice(hands.pty, what).catch(() => {});
     });
     void api.talkVoice<Spoken>(hands.pty, "hold").then(
       (got) => {
         this.stop(run);
-        this.became(got, run.heard, deaf);
+        this.became(got, run.seen, told);
       },
       (e: unknown) => {
         this.stop(run);
@@ -240,11 +244,12 @@ export class Voice {
     const { hands } = this;
     const look: [string, () => void] = ["Go to the terminal", () => hands.terminal()];
     if (text) hands.put(text);
+    if (text && deaf) hands.say("");
     if (text === null) hands.say("What you said stands in Claude's own box, in the terminal.", look);
     else if (sent) hands.say("Claude Code has sent it by itself.");
     else if (why) hands.say(ENDED[why] ?? "Claude's voice cannot be used here now.", look);
     else if (text) return;
-    else if (deaf) hands.say("Claude Code did not begin to listen. It may say why in the terminal.", look);
+    else if (deaf) hands.say(UNHEARD + " It may say why in the terminal.", look);
     else hands.say(heard ? "Nothing was understood." : "Hold it while you speak.");
   }
 

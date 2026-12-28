@@ -2893,6 +2893,12 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
           await hand("hold 49 700");
           if (heard.length || !/tomorrow {2,}$/.test(field().value)) throw new Error("Space in words: " + JSON.stringify(field().value) + " " + heard.join());
           await wipe();
+          // A talk out loud is the terminal's: it is typed there and not sent.
+          await click(one(".tk-voice button", "Call"));
+          await opens("/voice call is in the terminal");
+          await must(() => /out loud/.test(sheet().textContent ?? "") && /Press Enter there/.test(sheet().textContent ?? ""), () => "it says " + sheet().textContent);
+          await picture("dark-page-voice-call");
+          await shuts();
         } finally {
           api.talkVoice = voice;
         }

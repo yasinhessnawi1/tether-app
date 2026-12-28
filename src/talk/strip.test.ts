@@ -20,12 +20,7 @@ describe("Claude's lines around its prompt", () => {
     expect(of(SAID, [""], BOX, BELOW)).toMatchObject({ above: [], digits: [], below: ["  my own line"] });
   });
   it("show what nobody knows yet", () => {
-    // What the button Speak says already: a new line would move the box while the button is held.
-    for (const says of ["  listening…", "  keep holding…", "  Transcribing…  "]) {
-      expect(of(SAID, BOX, [says])?.below).toEqual([]);
-      expect(foot(SAID, BOX, [says])).toContain(says.trim());
-    }
-    expect(of(SAID, BOX, ["  listening to the rain"])?.below).toEqual(["  listening to the rain"]);
+    expect(foot(SAID, BOX, ["  listening… · esc to interrupt", "  ● main", "  ◯ listening"])).toBe("  listening… · esc to interrupt\n");
     expect(of(SAID, BOX, ["  ⚠ Something new · with a dot", "  ⏸ plan mode on · of tomorrow · ↓ to…"])?.below).toEqual(["  ⚠ Something new · with a dot", "  of tomorrow"]);
     expect(of(SAID.slice(0, 3), ["", "✻ Counting… (3s)", "  ⎿  Tip: Use the tide table", ""], BOX)?.above).toEqual(["  ⎿  Tip: Use the tide table"]);
   });
