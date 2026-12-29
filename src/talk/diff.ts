@@ -266,7 +266,7 @@ export class Diff {
     if (!n) return this.foot.replaceChildren();
     this.foot.replaceChildren(h("div", { class: "tk-acts" },
       this.button(n === 1 ? "Put 1 comment in the box" : `Put ${n} comments in the box`, () => this.give(), "btn"),
-      h("span", { class: "tk-faint" }, "You send them from there."),
+      h("span", { class: "tk-faint" }, n === 1 ? "You send it from there." : "You send them from there."),
     ));
   }
 

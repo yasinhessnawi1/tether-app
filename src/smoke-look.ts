@@ -2987,7 +2987,9 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       const fits = (what: string) => {
         const edge = page().getBoundingClientRect();
         const out = [...page().querySelectorAll<HTMLElement>(".tk-foot *")].find((e) => seen(e) && e.getBoundingClientRect().right > edge.right + 1);
-        if (out || one(".tk-box").getBoundingClientRect().bottom > edge.bottom + 1) throw new Error(what + " leaves the page: " + named(out ?? one(".tk-box")));
+        // Beside the changes a small page has no box.
+        const last = shown(".tk-box")[0] ?? one(".tk-changes");
+        if (out || last.getBoundingClientRect().bottom > edge.bottom + 1) throw new Error(what + " leaves the page: " + named(out ?? last));
       };
       const wipe = async () => {
         await key("0", "command");
@@ -3349,6 +3351,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
           await resize(SMALL);
           fits(file + ", small");
           if (/^(runs|work-agent)$/.test(file)) whole(file + ", small");
+          if (file === "changes") await must(() => one(".tk-changes .tk-side-in").clientHeight >= 200, () => "in a small window the changes have " + one(".tk-changes .tk-side-in").clientHeight + " pixels");
           await picture("light-page-" + file + "-small");
           await resize(LARGE);
           await wants("Dark");

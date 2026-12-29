@@ -264,7 +264,8 @@ export class TalkPage {
       draft: (t) => this.box.isEmpty && (this.box.fill(t), true),
       terminal: (line) => this.inTerminal(line),
       focus: () => this.focus(),
-      moved: () => this.beside(),
+      // In a narrow page the box was away, and could not measure what was put into it.
+      moved: () => (this.beside(), this.box.fit()),
     });
     this.runs = new Runs({
       pty,

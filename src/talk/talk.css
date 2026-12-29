@@ -283,6 +283,11 @@ textarea.tk-beside-ask { height: auto; min-height: calc(48px * var(--text-scale,
   .tk-changes { width: clamp(420px, 48cqw, 760px); }
   .tk.has-changes > .tk-body, .tk.has-changes > .tk-foot { margin-right: clamp(420px, 48cqw, 760px); }
 }
+/* Where both do not fit, the changes have the room of the box. A question of Claude's stays. */
+@container not (min-width: 1000px) {
+  .tk.has-changes .tk-box, .tk.has-changes .tk-runs, .tk.has-changes .tk-strip.is-below { display: none; }
+}
+.tk-side-in > .tk-file + p { margin-top: 12px; }
 .tk-from { display: flex; flex: none; flex-wrap: wrap; gap: 6px; padding: 0 16px 10px; }
 .tk-from .tk-choice { width: auto; margin: 0; padding: 4px 10px; }
 .tk-file { margin-top: 10px; }
