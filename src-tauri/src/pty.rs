@@ -3373,8 +3373,15 @@ mod tests {
         };
         let keys = |id: &str| {
             mgr.write(id, b"................").unwrap();
-            std::thread::sleep(Duration::from_millis(300));
-            String::from_utf8_lossy(&lock(&lock(&mgr.inner.entries)[id].line).history.replay()).split_whitespace().collect::<String>()
+            // Only `od` writes them apart, after all that came before them. It takes its time on a busy machine.
+            let end = Instant::now() + Duration::from_secs(10);
+            loop {
+                let shown = String::from_utf8_lossy(&lock(&lock(&mgr.inner.entries)[id].line).history.replay()).into_owned();
+                if shown.contains(".   .   .") || Instant::now() > end {
+                    return shown.split_whitespace().collect::<String>();
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
         };
         const NEW: &str = "2.1.358";
         const OLD: &str = "2.0.1";
