@@ -4661,10 +4661,19 @@ mod windows_tests {
         assert!(gone(pid));
     }
 
-    #[test]
-    fn ctrl_c_stops_a_program_also_in_a_tether_that_was_started_without_it() {
+    /// Whether Ctrl+C counts belongs to the whole process, and a program takes it over as it starts. So one test
+    /// must not switch it off while the other one starts its program.
+    fn without_ctrl_c() -> MutexGuard<'static, ()> {
+        static ALONE: Mutex<()> = Mutex::new(());
+        let alone = lock(&ALONE);
         // SAFETY: only takes numbers. As in a program that `os::spawn_free` has started.
         unsafe { windows_sys::Win32::System::Console::SetConsoleCtrlHandler(None, 1) };
+        alone
+    }
+
+    #[test]
+    fn ctrl_c_stops_a_program_also_in_a_tether_that_was_started_without_it() {
+        let _alone = without_ctrl_c();
         let mut run = Run::start("ping -n 60 127.0.0.1");
         run.pump(20, |r| r.text().contains("TTL="));
         assert!(run.text().contains("TTL="), "{:?}", run.text());
@@ -4675,8 +4684,7 @@ mod windows_tests {
 
     #[test]
     fn ctrl_c_stops_what_a_shell_runs_and_what_that_runs_and_the_shell_stays() {
-        // SAFETY: only takes numbers.
-        unsafe { windows_sys::Win32::System::Console::SetConsoleCtrlHandler(None, 1) };
+        let _alone = without_ctrl_c();
         let mut run = Run::of("powershell.exe", &["-NoLogo", "-NoProfile"]);
         run.pump(60, |r| r.text().contains("PS "));
         for (n, line) in ["ping -n 60 127.0.0.1", "cmd /d /c cmd /d /c ping -n 60 127.0.0.1"].into_iter().enumerate() {

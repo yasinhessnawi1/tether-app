@@ -2123,7 +2123,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     try {
       await again();
       await must(() => shown(".shf-card").length === 7, () => shown(".shf-card").length + " cards instead of 7");
-      if (env.pictures) await picture("dark-questions");
+      if (env.pictures) await picture("dark-questions-answered");
 
       // A comment stays with its card while others come and go, and goes with the choice.
       await type(inCard("Which colour", "textarea"), "like last year");
