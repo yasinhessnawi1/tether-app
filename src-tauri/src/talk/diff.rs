@@ -1,7 +1,7 @@
 //! What is not committed in the project of a session, for its page. Git says it, and nothing is written: no
 //! index, no lock, and none of the project's own programs for showing a change is run.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -119,20 +119,20 @@ fn tracked(git: &Git, base: &str) -> Result<Vec<Changed>, String> {
     }).collect();
     let names = git.diff(&["--name-status", "-z"], base, &[])?;
     let names: Vec<&str> = names.split('\0').collect();
+    // Beside the last commit such a file is one that has changed, and no more.
+    let open = git.ask(&["ls-files", "--unmerged", "-z"])?;
+    let open: HashSet<&str> = open.split('\0').filter_map(|l| Some(l.split_once('\t')?.1)).collect();
     let mut out: Vec<Changed> = Vec::new();
     for pair in names.chunks_exact(2) {
         let (how, path) = (pair[0], pair[1]);
         let how = match how.as_bytes().first() {
+            _ if open.contains(path) => "conflict",
             Some(b'A') => "new",
             Some(b'D') => "deleted",
-            Some(b'U') => "conflict",
             _ => "changed",
         };
-        // One with a conflict is named twice.
-        if let Some(had) = out.iter_mut().find(|c| c.path == path) {
-            if how == "conflict" {
-                had.how = how;
-            }
+        // One with a conflict can be named twice.
+        if out.iter().any(|c| c.path == path) {
             continue;
         }
         let (plus, minus) = counts.get(path).copied().unwrap_or(("0", "0"));
@@ -386,6 +386,7 @@ mod tests {
         let v = d.list("");
         assert_eq!(v["files"].as_array().unwrap().len(), 1);
         assert_eq!(v["files"][0]["how"], "conflict");
+        assert!(v["files"][0]["parts"][0]["lines"].as_array().unwrap().iter().any(|l| l.as_str().unwrap().starts_with("+<<<<<<<")), "{v}");
     }
 
     #[test]
