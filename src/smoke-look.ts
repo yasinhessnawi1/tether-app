@@ -3416,6 +3416,52 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
         } finally {
           api.talkTask = realTask;
         }
+        // What was changed, beside the page: by line, with words of the person's own that only go into the box.
+        const beds = { path: "beds/map.ts", how: "changed", plus: 2, minus: 1, parts: [{ old: 11, new: 11, lines: [" const beds = 9;", "-const wet = 1;", "+const wet = 2;", "+// <b>not bold</b> " + "and a long line that goes on ".repeat(6), " export { beds, wet };"] }] };
+        const seeds = { path: "notes/seeds for the spring.md", how: "new", plus: 2, minus: 0, parts: [{ old: 0, new: 1, lines: ["+# Seeds", "+- peas"] }] };
+        lists.diff = { git: true, root: "/garden", more: 3, files: [beds, { path: "old.txt", how: "deleted", plus: 0, minus: 1, parts: [{ old: 1, new: 0, lines: ["-gone"] }] }, { path: "photo.png", how: "changed", plus: 0, minus: 0, parts: [], why: "It is no text." }, seeds] };
+        const lines = () => shown(".tk-line");
+        const names = () => shown(".tk-file-name").map((e) => e.textContent ?? "");
+        await click(field());
+        await hand("type /diff");
+        await key(KEY.escape);
+        await key(KEY.enter);
+        await must(() => names().length === 4 && lines().length === 8, () => "/diff shows " + side().textContent);
+        if (!/3 more files are not named/.test(side().textContent ?? "") || !/It is no text/.test(side().textContent ?? "") || side().querySelector("b b, span b")) throw new Error("the changes say " + side().textContent);
+        // The head of a file, then its lines.
+        for (let i = 0; i < 4; i++) await key(KEY.j);
+        await must(() => document.activeElement === lines()[2] && /^12\+const wet = 2;/.test(lines()[2].textContent ?? ""), () => "J leads to " + document.activeElement?.textContent);
+        await key("8");
+        await must(() => document.activeElement?.matches(".tk-note textarea") === true, () => "C leads to " + named(document.activeElement));
+        await hand("type Why two");
+        await must(() => !!shown(".tk-side-foot .btn").find((e) => e.textContent === "Put 1 comment in the box"), () => "the foot says " + side().textContent);
+        await both("changes");
+        shown(".tk-note textarea")[0].focus();
+        await key(KEY.enter);
+        await must(() => document.activeElement === lines()[2], () => "Enter leads to " + named(document.activeElement));
+        await key("49");
+        await must(() => lines().length === 3 && shown(".tk-file.is-looked").length === 1 && !!document.activeElement?.matches(".tk-file-name"), () => "after Space there are " + lines().length + " lines, the keyboard is in " + named(document.activeElement));
+        // Another change in it since: it is no longer looked at, and the words stay although their line is gone.
+        lists.diff = { git: true, root: "/garden", more: 0, files: [{ ...beds, parts: [{ old: 11, new: 11, lines: [" const beds = 9;", "+const wet = 3;"] }] }, seeds] };
+        await click(one(".tk-side button", "Look again"));
+        await must(() => names().length === 2 && !shown(".tk-file.is-looked").length && /not shown here.*beds\/map\.ts:12.*Why two/s.test(side().textContent ?? ""), () => "after another change: " + side().textContent);
+        await click(one(".tk-side-foot .btn"));
+        await must(() => !shown(".tk-side").length && document.activeElement === field(), () => "the keyboard is in " + named(document.activeElement));
+        if (field().value !== "A comment on a change:\n\nbeds/map.ts:12\n> const wet = 2;\nWhy two") throw new Error("the box has " + JSON.stringify(field().value));
+        await wipe();
+        // Work and Changes share one side.
+        await click(one(".tk-head button", "Changes"));
+        await must(() => names().length === 2, "the button did not open the changes");
+        await click(one(".tk-head button", "Work"));
+        await must(() => shown(".tk-side").length === 1 && !shown(".tk-changes").length, "both stand at the side");
+        await click(one(".tk-head button", "Changes"));
+        lists.diff = { git: false };
+        await click(one(".tk-side button", "Look again"));
+        await must(() => /no git project/.test(side().textContent ?? ""), () => "without git it says " + side().textContent);
+        await click(one(".tk-from button", "Session"));
+        await must(() => /Claude('s own edits| has edited no file)/.test(side().textContent ?? ""), () => "the session's changes say " + side().textContent);
+        await key(KEY.escape);
+        await must(() => !shown(".tk-side").length, "Escape did not close the changes");
         // What a press there says to Claude, word for word. Nothing of it arrives anywhere.
         const said3: string[] = [];
         const send = api.talkSend;

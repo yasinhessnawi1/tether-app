@@ -7,6 +7,7 @@
 
 pub mod back;
 pub mod beside;
+pub mod diff;
 pub mod door;
 pub mod far;
 pub(crate) mod keys;
@@ -627,6 +628,9 @@ impl Views {
         let its = std::fs::read_to_string(&file).ok().and_then(|t| file_of(&t)).ok_or("Claude is still starting.")?;
         if what == "plugins" || what == "plugins offered" {
             return plugins::list(&plugins::Here { account: account(ptys, tab), cwd: its.cwd }, what != "plugins");
+        }
+        if what == "diff" {
+            return diff::list(&its.cwd);
         }
         lists::list(ptys, tab, &file, &its.cwd, what)
     }

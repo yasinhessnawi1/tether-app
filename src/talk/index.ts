@@ -1,5 +1,6 @@
 // Sessions as pages: which tab has one, and the way between a page and its terminal. Loaded only once
 // the person has switched it on, see `setting.ts`.
+import { newReview } from "./diff";
 import "./talk.css";
 import { api } from "../api";
 import type { AppCtx } from "../ctx";
@@ -170,7 +171,7 @@ export function mountTalk(ctx: AppCtx, tabs: TalkTabs): Talk {
     if (!k) {
       const was = saved[tab.key] as { face?: unknown } | undefined;
       const faces = new Faces(was?.face === "terminal" ? "terminal" : "view", (why) => void api.talkCount(why, []).catch(() => {}));
-      kept.set(tab.key, (k = { faces, last: null, unfolded: new Set(), unsure: null, queue: new Queue(restored(was), save), handed: [], pty, who: (was as { who?: Who } | undefined)?.who ?? begunAs(tab), asked: null, is: (who) => is(tab.key, kept.get(tab.key)!, who), forms: new Map(), besides: [], cut: null, paged: (on) => tellPaged(tab.key, kept.get(tab.key)?.pty ?? pty, on) }));
+      kept.set(tab.key, (k = { faces, last: null, unfolded: new Set(), unsure: null, queue: new Queue(restored(was), save), handed: [], pty, who: (was as { who?: Who } | undefined)?.who ?? begunAs(tab), asked: null, is: (who) => is(tab.key, kept.get(tab.key)!, who), forms: new Map(), besides: [], review: newReview(), cut: null, paged: (on) => tellPaged(tab.key, kept.get(tab.key)?.pty ?? pty, on) }));
     }
     k.pty = pty;
     const p = new TalkPage(ctx, tab, pty, k);

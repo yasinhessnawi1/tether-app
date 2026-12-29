@@ -165,7 +165,7 @@ describe("what the person ran in the terminal", () => {
 
 describe("what stays in the terminal", () => {
   it("says why, an alias as the one it stands for", () => {
-    expect([ownWay("/login"), ownWay("/login now"), ownWay("/undo"), ownWay("/rewind"), ownWay("/diff")]).toEqual(["stay", null, "back", "back", "stay"]);
+    expect([ownWay("/login"), ownWay("/login now"), ownWay("/undo"), ownWay("/rewind"), ownWay("/diff")]).toEqual(["stay", null, "back", "back", "diff"]);
     expect(staysFor("/login")).toMatch(/account/);
     expect(staysFor("/tags")).toMatch(/only in its terminal/);
   });

@@ -280,7 +280,30 @@ textarea.tk-beside-ask { height: auto; min-height: calc(48px * var(--text-scale,
 @container (min-width: 1000px) {
   .tk-side { bottom: 0; left: auto; width: 420px; border-left: 1px solid var(--border); }
   .tk.has-side > .tk-body, .tk.has-side > .tk-foot { margin-right: 420px; }
+  .tk-changes { width: clamp(420px, 48cqw, 760px); }
+  .tk.has-changes > .tk-body, .tk.has-changes > .tk-foot { margin-right: clamp(420px, 48cqw, 760px); }
 }
+.tk-from { display: flex; flex: none; flex-wrap: wrap; gap: 6px; padding: 0 16px 10px; }
+.tk-from .tk-choice { width: auto; margin: 0; padding: 4px 10px; }
+.tk-file { margin-top: 10px; }
+.tk-file-head { position: sticky; top: -4px; z-index: 1; display: flex; align-items: center; gap: 10px; padding: 4px 0; background: var(--bg-raised); }
+.tk-file-head label { display: flex; flex: none; align-items: center; gap: 5px; font-size: calc(12px * var(--text-scale, 1)); color: var(--fg-muted); cursor: pointer; }
+.tk-file-name { display: flex; flex: 1; gap: 10px; min-width: 0; padding: 3px 4px; border: 0; border-radius: 4px; background: none; font: inherit; color: var(--fg); text-align: left; cursor: pointer; }
+.tk-file-name:hover { background: var(--bg-hover); }
+.tk-file-name span { min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
+.tk-file-name em { flex: none; margin-left: auto; font-style: normal; color: var(--fg-muted); font-variant-numeric: tabular-nums; }
+.tk-file.is-looked .tk-file-name span { font-weight: 400; color: var(--fg-muted); }
+.tk-file .tk-diff { max-height: none; margin: 0; }
+.tk-diff .tk-line { display: flex; padding: 0 10px 0 0; outline: 0; }
+.tk-line > i { flex: none; width: 5ch; padding-right: 1ch; font-style: normal; text-align: right; color: var(--fg-muted); user-select: none; cursor: pointer; }
+.tk-line > i:hover { color: var(--accent); }
+.tk-line > b { flex: none; width: 2ch; font-weight: 400; user-select: none; }
+.tk-line > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.tk-line:focus { box-shadow: inset 2px 0 0 var(--accent); background: var(--bg-hover); }
+.tk-diff .tk-gap { padding: 0 0 0 3ch; color: var(--fg-muted); user-select: none; }
+.tk-diff .tk-note { padding: 6px 10px 8px 6ch; font-family: var(--font-ui, inherit); }
+.tk-diff .tk-note textarea { display: block; width: 100%; height: auto; padding: 6px 9px; resize: vertical; }
+.tk-diff p { margin: 0; padding: 4px 10px; }
 
 .tk-box-foot { display: flex; align-items: center; gap: 8px; padding: 0 8px 8px 14px; }
 .tk-box-foot > .tk-faint { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

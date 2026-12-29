@@ -51,7 +51,7 @@
   {"id":"command:/design-login","way":"gone","gone":"2.1.349"},
   {"id":"command:/design-sync","way":"text"},
   {"id":"command:/desktop","way":"terminal","leaves":true},
-  {"id":"command:/diff","way":"terminal","later":"view"},
+  {"id":"command:/diff","way":"view","to":"diff"},
   {"id":"command:/doctor","way":"text"},
   {"id":"command:/effort","way":"text","bare":"view","to":"effort","now":true},
   {"id":"command:/eval-builder","way":"text"},
