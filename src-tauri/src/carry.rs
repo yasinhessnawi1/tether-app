@@ -78,6 +78,9 @@ const PAUSE_MOST: u64 = 15 * 60_000;
 /// So long after the limit a session may finish what runs in the background. After that it goes on without:
 /// a server that runs for ever would keep it at its limit.
 const BESIDE: u64 = 5 * 60_000;
+/// Claude's own file follows its terminal a moment later, and only then says whether something runs in the background.
+/// Not longer: at the menu of a limit it never says it.
+const FOLLOWS: u64 = 10_000;
 /// So long it holds what Claude said last about who is signed in, for a move that is about to happen.
 const ASKED: u64 = 60_000;
 
@@ -136,6 +139,11 @@ fn spent(hit: u64, now: u64) -> bool {
     now >= hit + BESIDE
 }
 
+/// Whether it may be left as far as `beside` goes: not in the moment in which that is not known yet.
+fn told(beside: Option<bool>, hit: u64, now: u64) -> bool {
+    beside.is_some() || now >= hit + FOLLOWS
+}
+
 impl Carry {
     fn wants(&mut self, session: &str, (hit, ends): (u64, Option<u64>), now: u64) -> Option<Go> {
         let done = |go| self.done.contains(&(session.to_string(), hit, go));
@@ -192,7 +200,7 @@ impl Carry {
             self.later.clear();
             self.sets.clone_from(&sets);
         }
-        let can = |(a, go): &(&At, Go)| (*go == Go::Again || !sets.is_empty()) && !self.rests(a, *go, now) && ptys.leavable(a.tab, spent(a.stop.0, now)) && !sessions::permission_open(a.session);
+        let can = |(a, go): &(&At, Go)| (*go == Go::Again || !sets.is_empty()) && !self.rests(a, *go, now) && ptys.leavable(a.tab, spent(a.stop.0, now)) && told(ptys.beside(a.tab), a.stop.0, now) && !sessions::permission_open(a.session);
         let wanted: Vec<_> = wanted.into_iter().filter(can).collect();
         // Most of the time there is nothing to do, and then nothing is read.
         if wanted.is_empty() {
@@ -350,6 +358,8 @@ mod tests {
 
     #[test]
     fn what_runs_in_the_background_holds_it_only_for_a_while() {
+        assert!(!told(None, 1_000, 1_000 + FOLLOWS - 1) && told(None, 1_000, 1_000 + FOLLOWS));
+        assert!(told(Some(false), 1_000, 1_000) && told(Some(true), 1_000, 1_000), "`leavable` weighs what is known");
         assert!(!spent(1_000, 1_000) && !spent(1_000, 1_000 + BESIDE - 1) && spent(1_000, 1_000 + BESIDE));
     }
 

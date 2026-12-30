@@ -19,7 +19,9 @@ use tether_lib::{carry, os, sessions};
 
 const GOES: &str = "11111111-1111-4111-8111-111111111111";
 const TYPED: &str = "22222222-2222-4222-8222-222222222222";
-/// 2026-12-12 10:30:31 UTC, when both met their limit.
+/// Its terminal says that it rests, before its file has said whether something still runs.
+const EARLY: &str = "33333333-3333-4333-8333-333333333333";
+/// 2026-12-12 10:30:31 UTC, when all met their limit.
 const MET: u64 = 1_797_071_431;
 
 fn text(p: &Path) -> String {
@@ -52,6 +54,10 @@ fn stand_in(root: &Path) {
     let mut log = std::fs::File::options().create(true).append(true).open(root.join("log")).unwrap();
     writeln!(log, "{}", json!([session, config, args])).unwrap();
     says(&config, std::process::id(), session, &text(&std::env::current_dir().unwrap()), "idle", None);
+    if session == EARLY {
+        print!("\x1b]7501;state=idle:app=claude-code\x07");
+        std::io::stdout().flush().unwrap();
+    }
     let _ = std::io::stdin().read_to_end(&mut Vec::new());
 }
 
@@ -63,9 +69,14 @@ struct Tab<'a> {
 
 impl Tab<'_> {
     fn round(&self, carry: &mut carry::Carry) -> Option<carry::Carried> {
+        self.round_at(carry, 20)
+    }
+
+    /// `after`: seconds since the limit.
+    fn round_at(&self, carry: &mut carry::Carry, after: u64) -> Option<carry::Carried> {
         let note = self.ptys.list().into_iter().find(|t| t.id == self.id).unwrap().note;
         let stop = sessions::stopped(self.session).expect("it stands at a limit");
-        carry.round(self.ptys, &[carry::At { tab: &self.id, session: self.session, note: &note, stop }], (MET + 20) * 1000)
+        carry.round(self.ptys, &[carry::At { tab: &self.id, session: self.session, note: &note, stop }], (MET + after) * 1000)
     }
 
     fn until(&self, what: &str, f: impl Fn() -> bool) {
@@ -99,7 +110,7 @@ fn main() {
 
     let folder: String = cwd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
     let script = |config: &Path, session: &str| config.join(format!("projects/{folder}/{session}.jsonl"));
-    for session in [GOES, TYPED] {
+    for session in [GOES, TYPED, EARLY] {
         let person = json!({ "type": "user", "message": { "role": "user", "content": "a long task" }, "cwd": cwd });
         let limit = json!({
             "type": "assistant", "error": "rate_limit", "isApiErrorMessage": true, "timestamp": "2026-12-12T10:30:31.000Z",
@@ -115,7 +126,7 @@ fn main() {
         let note = json!({ "title": "Long", "spec": { "machine": "local", "kind": "claude", "cwd": cwd, "envConfigDir": text(&one), "args": args } });
         let tab = Tab { ptys: &ptys, id: ptys.open_unseen(spec, note.to_string()).unwrap(), session };
         tab.until("it rests, by its file", || ptys.leavable(&tab.id, false));
-        assert!(!ptys.tells(&tab.id) && ptys.doing(&tab.id) == Some(Doing::Rests), "its terminal says nothing");
+        assert!(session == EARLY || !ptys.tells(&tab.id) && ptys.doing(&tab.id) == Some(Doing::Rests), "its terminal says nothing");
         tab
     };
     let (goes, typed) = (open(GOES), open(TYPED));
@@ -145,6 +156,19 @@ fn main() {
 
     // The other one was left alone all the while.
     assert!(typed.round(&mut carry).is_none() && ptys.pid(&typed.id) == Some(stays) && starts().len() == 3);
+
+    // Its terminal rests, and nobody knows yet whether something still runs there. On Windows no terminal says it.
+    if cfg!(unix) {
+        let early = open(EARLY);
+        early.until("its terminal says it", || ptys.tells(&early.id));
+        let was = ptys.pid(&early.id).unwrap();
+        says(&one, was, EARLY, &cwd, "waiting", None);
+        early.until("its file is read", || ptys.beside(&early.id).is_none());
+        assert!(ptys.leavable(&early.id, false), "only that it is not known holds it");
+        assert!(early.round_at(&mut carry, 5).is_none() && ptys.pid(&early.id) == Some(was) && !script(&two, EARLY).exists());
+        let done = early.round_at(&mut carry, 20).expect("the menu of a limit never says it, and it goes on");
+        assert!(done.tab == early.id && done.failed.is_none(), "{:?}", done.failed);
+    }
     ptys.kill_all();
     // On Windows a program that is only just ending still holds its file.
     for _ in 0..50 {
