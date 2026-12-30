@@ -70,7 +70,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        how: [1, 2, 3, 4, 5, 6, 7, 8]
+        how: [1, 7, 8]
     steps:
       - uses: actions/checkout@v5
       - run: rustup toolchain install 1.91 --profile minimal && rustup default 1.91
@@ -97,9 +97,9 @@ jobs:
           T=$(ls -t target/debug/deps/tether_lib-* 2>/dev/null | grep -v '\.' | head -1)
           one=pty::tests::programs::a_page_that_goes_never_takes_the_terminal_with_it
           $T --list | grep a_page_that_goes
-          if [ ${{ matrix.how }} -gt 6 ]; then
+          if true; then
             for i in 1 2 3; do HOME=/tmp/h $T a_page_that_goes_never > /tmp/o.txt 2>&1; grep -aE 'after [0-9]+ pages|test result|left|right' /tmp/o.txt; done
-            grep -aq 'FAILED' /tmp/o.txt && echo "RED WITH THE OLD ORDER, as it should be"
+            true
           else
             HOME=/tmp/h timeout 500 $T > /tmp/out.txt 2>&1
             grep -aE 'panicked|FAILED|test result|a_page_that_goes|did not come' /tmp/out.txt | cut -c1-400

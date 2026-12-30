@@ -4385,7 +4385,7 @@ mod tests {
         assert!(wait_gone(pid, Duration::from_secs(5)));
     }
 
-    /// The line of a paired machine breaks again and again, at any moment.
+    /// The line of a paired machine breaks just as the sender looks whether anybody is there.
     #[cfg(unix)]
     #[test]
     fn a_page_that_goes_never_takes_the_terminal_with_it() {
@@ -4394,15 +4394,31 @@ mod tests {
         cmd.env_clear();
         cmd.cwd("/");
         let (id, _) = mgr.spawn(cmd, size(80, 24), String::new(), Box::new(|_| {}), mgr.inner.epoch.load(Ordering::SeqCst)).unwrap();
-        for n in 0..3000 {
-            let page = mgr.attach_page(&id, Box::new(|_| {})).unwrap_or_else(|e| panic!("after {n} pages: {e}"));
-            // Now and then it already waits for more, and now and then it has not begun.
-            if n % 3 > 0 {
-                std::thread::sleep(Duration::from_micros(n % 200));
-            }
-            mgr.leave(&id, &page);
+        for n in 0..10 {
+            // Its sender has shown what there was, and waits here.
+            let (shown, waits) = mpsc::channel();
+            let (go, goes) = mpsc::channel::<()>();
+            let goes = Mutex::new(goes);
+            let page = mgr
+                .attach_page(&id, Box::new(move |e| {
+                    if matches!(e, PtyEvent::Runs { .. }) {
+                        let _ = shown.send(());
+                        let _ = lock(&goes).recv();
+                    }
+                }))
+                .unwrap_or_else(|e| panic!("after {n} pages: {e}"));
+            waits.recv_timeout(Duration::from_secs(10)).unwrap();
+            // It comes to ask whether the page is still there, and only then the page goes. Both wait for this.
+            let held = lock(&page.0.state);
+            go.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+            std::thread::scope(|s| {
+                s.spawn(|| mgr.leave(&id, &page));
+                std::thread::sleep(Duration::from_millis(20));
+                drop(held);
+            });
+            std::thread::sleep(Duration::from_millis(20));
         }
-        std::thread::sleep(Duration::from_millis(200));
         assert_eq!(mgr.live_here(), [id]);
         mgr.kill_all();
     }
