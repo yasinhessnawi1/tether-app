@@ -4699,8 +4699,11 @@ mod windows_tests {
             run.mgr.write(&run.id, format!("{line}\r").as_bytes()).unwrap();
             run.pump(30, |r| r.text()[from..].contains("TTL="));
             assert!(run.text()[from..].contains("TTL="), "{line} did not start: {:?}", run.text());
+            let at = run.text().len();
             run.mgr.write(&run.id, b"\x03").unwrap();
-            std::thread::sleep(Duration::from_millis(500));
+            // What is typed before its prompt is back, a shell of Windows throws away with the rest.
+            run.pump(20, |r| r.text()[at..].contains("PS "));
+            assert!(run.text()[at..].contains("PS "), "{line} goes on: {:?}", run.text());
             // As a sum: what is typed is on the screen too.
             run.mgr.write(&run.id, format!("echo stands-$({n}+40)-\r").as_bytes()).unwrap();
             let want = format!("stands-{}-", n + 40);
