@@ -790,6 +790,12 @@ mod tests {
 
     #[test]
     fn keys_typed_while_the_line_is_down_are_never_sent() {
+        for _ in 0..40 {
+            keys_typed_blindly();
+        }
+    }
+
+    fn keys_typed_blindly() {
         let t = Two::new();
         let (id, page) = t.open();
         t.runs.slow.store(1500, Ordering::SeqCst);
