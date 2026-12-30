@@ -690,8 +690,20 @@ impl Views {
         let _turn = ptys.turn(tab).ok_or("This session has ended.")?.ok_or("Something is just being said to this session. Try it again.")?;
         ptys.look_if_unclear(tab);
         let mut seen = View::default().look(ptys.pid(tab), ptys.doing(tab));
-        seen.facts.background |= ptys.beside(tab) == Some(true);
+        // Claude's own file follows its terminal a moment later. Until then nobody knows whether something still runs.
+        let end = Instant::now() + FOLLOWS;
+        let beside = loop {
+            let beside = ptys.beside(tab);
+            if beside.is_some() || !matches!(seen.facts.state, State::Prompt | State::Failed) || Instant::now() >= end {
+                break beside;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        seen.facts.background |= beside == Some(true);
         let session = may_restart(&seen.facts, seen.rows.is_empty())?;
+        if beside.is_none() {
+            return Err("Claude does not say whether something still runs in this session. Try it again in a moment.".into());
+        }
         if !ptys.leavable(tab, false) {
             return Err("Something may stand in Claude's own box, and would be lost. Send it or delete it in the terminal first.".into());
         }
@@ -724,6 +736,9 @@ impl Views {
         }
     }
 }
+
+/// So long a restart waits for what Claude writes down of itself.
+const FOLLOWS: Duration = Duration::from_secs(2);
 
 /// In the description of a tab: its program was exchanged for its page, and for nothing else.
 pub const RESTARTED: &str = "restarted";
