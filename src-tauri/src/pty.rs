@@ -1735,10 +1735,12 @@ impl PtyManager {
         let map = lock(&self.inner.entries);
         let Some(e) = map.get(id) else { return };
         let mut l = lock(&e.line);
+        // Said before the queue closes: whoever empties that would take it for the end of the program, and
+        // nobody would find the terminal again.
+        page.0.replace();
         if l.out.as_ref().is_some_and(|(_, flow)| Arc::ptr_eq(flow, &page.0)) {
             l.out = None;
         }
-        page.0.replace();
     }
 
     /// The page is gone. Its programs run on, and the next page can attach to them. An open
@@ -4381,6 +4383,28 @@ mod tests {
         assert!(alive(pid));
         hidden.kill_all();
         assert!(wait_gone(pid, Duration::from_secs(5)));
+    }
+
+    /// The line of a paired machine breaks again and again, at any moment.
+    #[cfg(unix)]
+    #[test]
+    fn a_page_that_goes_never_takes_the_terminal_with_it() {
+        let mgr = PtyManager::default();
+        let mut cmd = CommandBuilder::new("/bin/cat");
+        cmd.env_clear();
+        cmd.cwd("/");
+        let (id, _) = mgr.spawn(cmd, size(80, 24), String::new(), Box::new(|_| {}), mgr.inner.epoch.load(Ordering::SeqCst)).unwrap();
+        for n in 0..3000 {
+            let page = mgr.attach_page(&id, Box::new(|_| {})).unwrap_or_else(|e| panic!("after {n} pages: {e}"));
+            // Now and then it already waits for more, and now and then it has not begun.
+            if n % 3 > 0 {
+                std::thread::sleep(Duration::from_micros(n % 200));
+            }
+            mgr.leave(&id, &page);
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(mgr.live_here(), [id]);
+        mgr.kill_all();
     }
 
     #[test]
