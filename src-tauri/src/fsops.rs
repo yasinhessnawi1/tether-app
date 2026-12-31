@@ -1095,6 +1095,14 @@ fn too_large(size: u64, cap: u64) -> String {
     )
 }
 
+/// Where a file can be read on this machine. `old`: the machine it is from did not answer, and this is
+/// the copy fetched last, of the state that was written then.
+#[derive(Debug, PartialEq, serde::Serialize)]
+pub struct LocalFile {
+    pub path: String,
+    pub old: Option<u64>,
+}
+
 /// The cached copy at `dest`, downloaded only when it is not the file `probe`
 /// describes. One probe per call; one fetch per change of the remote file.
 fn local_copy_with(
@@ -1102,7 +1110,7 @@ fn local_copy_with(
     max_bytes: Option<u64>,
     probe: impl FnOnce() -> Result<FileStamp, String>,
     fetch: impl FnOnce(FileStamp) -> Result<(), String>,
-) -> Result<String, String> {
+) -> Result<LocalFile, String> {
     let cap = max_bytes
         .filter(|m| *m > 0)
         .map_or(MAX_DOWNLOAD_BYTES, |m| m.min(MAX_DOWNLOAD_BYTES));
@@ -1117,7 +1125,7 @@ fn local_copy_with(
         // The host cannot be reached: an older copy is better than nothing.
         Err(e) => {
             return match cached {
-                Some(m) if m.len() <= cap => Ok(dest.text()),
+                Some(m) if m.len() <= cap => Ok(LocalFile { path: dest.text(), old: Some(mtime_ms_of(&m)) }),
                 _ => Err(e),
             }
         }
@@ -1131,7 +1139,7 @@ fn local_copy_with(
     if !current {
         fetch(remote)?;
     }
-    Ok(dest.text())
+    Ok(LocalFile { path: dest.text(), old: None })
 }
 
 /// A path on this Mac for the file: the file itself when local, otherwise a cached
@@ -1142,11 +1150,15 @@ pub fn fs_local_path_max(
     path: &str,
     max_bytes: Option<u64>,
 ) -> Result<String, String> {
+    local_file(machine, path, max_bytes).map(|f| f.path)
+}
+
+fn local_file(machine: &str, path: &str, max_bytes: Option<u64>) -> Result<LocalFile, String> {
     if ssh::is_local(machine) {
         let p = util::expand_tilde(path);
         // `max_bytes` bounds a download; a local file costs nothing to point at.
         return if Path::new(&p).exists() {
-            Ok(p)
+            Ok(LocalFile { path: p, old: None })
         } else {
             Err(format!("{p}: no such file"))
         };
@@ -1326,8 +1338,8 @@ pub async fn fs_local_path(
     machine: String,
     path: String,
     max_bytes: Option<f64>,
-) -> Result<String, String> {
-    blocking(move || fs_local_path_max(&machine, &path, js_u64(max_bytes))).await
+) -> Result<LocalFile, String> {
+    blocking(move || local_file(&machine, &path, js_u64(max_bytes))).await
 }
 
 #[cfg_attr(feature = "gui", tauri::command)]
@@ -2494,7 +2506,7 @@ mod tests {
         };
 
         let first = open(None).unwrap();
-        assert_eq!(first, dest.text());
+        assert_eq!(first, LocalFile { path: dest.text(), old: None });
         assert_eq!(std::fs::read(&dest).unwrap(), b"picture one");
         open(None).unwrap();
         open(Some(1024)).unwrap();
@@ -2538,7 +2550,7 @@ mod tests {
         std::fs::write(&dest, b"cached").unwrap();
         assert_eq!(
             local_copy_with(&dest, None, unreachable, never).unwrap(),
-            dest.text()
+            LocalFile { path: dest.text(), old: Some(mtime_ms_of(&std::fs::metadata(&dest).unwrap())) }
         );
         // The caller's size limit holds for the cached copy too.
         assert!(local_copy_with(&dest, Some(3), unreachable, never).is_err());

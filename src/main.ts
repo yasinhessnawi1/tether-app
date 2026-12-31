@@ -53,6 +53,7 @@ import type { KeptTab, Why } from "./terminal/tabs";
 import { FrontBefore, keptMeta, readNote, strayNote, writeNote, type TabNote } from "./terminal/util";
 import { noteFrom, terminalOf } from "./devices/pure";
 import { machineName } from "./names";
+import { oldCopies, oldCopyText } from "./oldcopy";
 import goOn from "./go-on.txt?raw";
 import { runSmoke, type SmokeHandles } from "./smoke";
 import { followOwn, loadOwn, mine, onOwn, putOwn } from "./own";
@@ -1528,6 +1529,7 @@ function start(): void {
   }).catch((e: unknown) => void log("error", "not back: " + errText(e)));
   onAppEvent("tether://not-back", notBack);
   notBack();
+  oldCopies.tell = (machine, path, changed) => ctx.toast(oldCopyText(machineName(machine), path, changed), "hint");
   listen<string>("tether://not-carried", (e) => ctx.toast("A session at its limit could not go on by itself: " + e.payload, "error")).catch((e: unknown) => void log("error", "listen not-carried: " + errText(e)));
   listen<{ id: string; why: string | null }>("tether://far-needs", ({ payload: { id, why } }) => {
     if (why === farNeeds.get(id)?.why) return;
