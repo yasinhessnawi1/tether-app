@@ -35,7 +35,9 @@ fn write(path: &Path, what: impl std::fmt::Display) {
 
 /// As Claude's own file about its process.
 fn says(config: &Path, pid: u32, session: &str, cwd: &str, status: &str, waits_for: Option<&str>) {
-    let mut v = json!({ "pid": pid, "sessionId": session, "cwd": cwd, "kind": "interactive", "status": status, "startedAt": (MET - 60) * 1000, "version": "2.1.358" });
+    // Under the second account it was started after the limit, which therefore is not that account's.
+    let started = if config.ends_with("two") { MET + 5 } else { MET - 60 };
+    let mut v = json!({ "pid": pid, "sessionId": session, "cwd": cwd, "kind": "interactive", "status": status, "startedAt": started * 1000, "version": "2.1.358" });
     if let Some(w) = waits_for {
         v["waitingFor"] = json!(w);
     }
