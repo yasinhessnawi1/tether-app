@@ -630,7 +630,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx, showQuestion: (
       ),
       { heading: "Copy" },
       { label: "Copy session id", action: () => void copy("Session id", s.sessionId) },
-      { label: "Copy resume command", action: () => void copy("Resume command", resumeCommand(s)) },
+      { label: "Copy resume command", action: () => void copy("Resume command" + (s.machine === "local" ? "" : " for " + machineName(s.machine)), resumeCommand(s)) },
     ];
     if (s.machine === "local") {
       items.push(
