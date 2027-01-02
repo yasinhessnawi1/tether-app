@@ -63,6 +63,7 @@ pub mod served;
 pub mod sessions;
 pub mod settings;
 pub mod news;
+pub mod notes;
 pub mod shelf;
 #[cfg(any(feature = "gui", test))]
 #[cfg_attr(not(feature = "gui"), allow(dead_code))]

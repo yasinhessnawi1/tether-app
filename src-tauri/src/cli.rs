@@ -231,6 +231,7 @@ fn serve() -> Result<(), String> {
         crate::again::News::Stuck(why) => eprintln!("a session at its limit could not go on by itself: {why}"),
     };
     crate::again::keep(ptys.clone(), crate::again::SERVICE, hears);
+    crate::notes::watch(|| ());
     crate::ssh_back::keep(ptys.clone(), crate::ssh_back::SERVICE, hears);
     crate::over_ssh::keep(ptys.clone(), |id, why| {
         if let Some(why) = why {

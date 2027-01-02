@@ -1208,6 +1208,8 @@ pub fn run() {
                 });
                 let h = app.handle().clone();
                 own::watch(move || drop(h.emit_to(MAIN_WINDOW, "tether://own", ())));
+                let h = app.handle().clone();
+                notes::watch(move || drop(h.emit_to(MAIN_WINDOW, "tether://notes", ())));
             }
             warm_up();
             keep_looking(app.handle().clone());
@@ -1384,6 +1386,10 @@ pub fn run() {
             own::commands::own_put,
             own::commands::own_share,
             own::commands::own_about,
+            notes::commands::notes_about,
+            notes::commands::notes_carried,
+            notes::commands::notes_set,
+            notes::commands::notes_decide,
             link::commands::command_look,
             link::commands::command_add,
             settings::commands::settings_changes,
