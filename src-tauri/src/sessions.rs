@@ -1370,6 +1370,8 @@ fn assemble_with(
             reachable_from,
             bridge_session_id,
             program: p.program,
+            project: None,
+            repo: None,
         });
     }
 
@@ -1404,6 +1406,8 @@ fn assemble_with(
             bridge_session_id: l.info.bridge_session_id.clone(),
             limit: None,
             program: false,
+            project: None,
+            repo: None,
         });
     }
 
@@ -1415,21 +1419,59 @@ fn assemble_with(
     (out, limits)
 }
 
-/// One stat per distinct folder of this Mac; an ssh machine answers for its own
+/// What a folder on this machine belongs to.
+#[derive(Clone, Default)]
+struct Belongs {
+    missing: bool,
+    project: Option<String>,
+    repo: Option<String>,
+}
+
+/// One look per distinct folder of this Mac; an ssh machine answers for its own
 /// folders in the list script.
-fn mark_missing_folders(rows: &mut [SessionInfo]) {
-    let mut known: HashMap<String, bool> = HashMap::new();
+fn look_at_folders(rows: &mut [SessionInfo], home: &str) {
+    let mut known: HashMap<String, Belongs> = HashMap::new();
+    let mut repos: HashMap<String, Option<String>> = HashMap::new();
     for r in rows {
-        let missing = match known.get(&r.cwd) {
-            Some(m) => *m,
-            None => {
-                let m = r.cwd.is_empty() || !Path::new(&r.cwd).is_dir();
-                known.insert(r.cwd.clone(), m);
-                m
+        let b = known.entry(r.cwd.clone()).or_insert_with(|| {
+            if r.cwd.is_empty() {
+                return Belongs { missing: true, ..Belongs::default() };
             }
-        };
-        r.cwd_missing = missing;
+            // A worktree that is gone may still lie inside its project.
+            let project = crate::shelf::project_of(&r.cwd, home);
+            let repo = repos.entry(project.clone()).or_insert_with(|| std::fs::read_to_string(Path::new(&project).join(".git/config")).ok().and_then(|c| repo_in(&c))).clone();
+            Belongs { missing: !Path::new(&r.cwd).is_dir(), project: Some(project).filter(|p| *p != os::slashes(&r.cwd)), repo }
+        });
+        (r.cwd_missing, r.project, r.repo) = (b.missing, b.project.clone(), b.repo.clone());
     }
+}
+
+/// Where the repository with this `.git/config` comes from, as "host/owner/name" in small letters. Nothing else
+/// of the address is told: it may hold a name or a password.
+fn repo_in(config: &str) -> Option<String> {
+    let mut origin = false;
+    let mut url = None;
+    for l in config.lines().map(str::trim) {
+        if l.starts_with('[') {
+            origin = l == r#"[remote "origin"]"#;
+        } else if let (true, None, Some((k, v))) = (origin, url, l.split_once('=')) {
+            url = (k.trim() == "url").then(|| v.trim());
+        }
+    }
+    let url = url?;
+    let (host, path) = match url.split_once("://") {
+        Some((kind, rest)) if ["https", "http", "ssh", "git"].contains(&kind) => rest.split_once('/')?,
+        Some(_) => return None,
+        // As ssh has it: git@host:owner/name. A single letter is a drive of Windows.
+        None => url.split_once(':').filter(|(h, _)| h.len() > 1 && !h.contains(['/', '\\']))?,
+    };
+    let host = host.rsplit('@').next()?.split(':').next()?.to_lowercase();
+    // Somebody with two accounts has a second name for the same host.
+    let host = if host.starts_with("github.com-") { "github.com".into() } else { host };
+    let path = path.trim_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path).to_lowercase();
+    let plain = |t: &str| !t.is_empty() && t.chars().all(|c| c.is_alphanumeric() || "._-/~+".contains(c));
+    (plain(&host) && plain(&path)).then(|| format!("{host}/{path}"))
 }
 
 fn local_sessions(machine: &str, dirs: &[ProfileDir]) -> Vec<SessionInfo> {
@@ -1440,7 +1482,7 @@ fn local_with_limits(machine: &str, dirs: &[ProfileDir]) -> (Vec<SessionInfo>, V
     let items = local_items(dirs);
     let live = local_live(dirs);
     let (mut rows, limits) = assemble_with(machine, dirs, items, live);
-    mark_missing_folders(&mut rows);
+    look_at_folders(&mut rows, &crate::util::home());
     for r in &mut rows {
         let Some(live) = r.live.as_mut().filter(|l| l.status == "busy" && !r.transcript_path.is_empty()) else { continue };
         // Claude's own word for a session at its prompt with a command beside it. Every reader knows it.
@@ -2213,6 +2255,34 @@ mod tests {
             removable: false,
             active: false,
         }
+    }
+
+    #[test]
+    fn a_repository_is_called_the_same_everywhere() {
+        let of = |url: &str| repo_in(&format!("[core]\n\turl = x\n[remote \"other\"]\n\turl = https://a.b/c/d\n[remote \"origin\"]\n\turl = {url}\n\tfetch = +refs\n\turl = second\n"));
+        for url in ["https://github.com/Me/Garden.git", "https://me:secret@github.com/me/garden", "git@github.com:me/garden.git", "git@github.com-work:me/garden.git", "ssh://git@github.com:22/me/garden.git/"] {
+            assert_eq!(of(url).as_deref(), Some("github.com/me/garden"), "{url}");
+        }
+        for url in ["/srv/garden.git", "C:\\code\\garden", "../garden", "file:///srv/garden", "https://github.com/", ""] {
+            assert_eq!(of(url), None, "{url}");
+        }
+        assert_eq!(repo_in("[remote \"other\"]\nurl = https://a.b/c/d"), None);
+    }
+
+    #[test]
+    fn a_folder_tells_its_project() {
+        let root = temp_dir("sessions-projects");
+        let (main, beside) = (root.join("garden"), root.join("garden-blue"));
+        write(&main.join(".git/config"), "[remote \"origin\"]\n\turl = git@github.com:me/garden.git\n");
+        std::fs::create_dir_all(main.join("src")).unwrap();
+        write(&beside.join(".git"), &format!("gitdir: {}/.git/worktrees/blue\n", main.text()));
+        std::fs::create_dir_all(root.join("plain")).unwrap();
+        let mut rows: Vec<SessionInfo> = [main.join("src"), beside, main.join("gone"), root.join("plain")].iter().map(|d| crate::persona::projects::tests::row("local", "a", &d.text())).collect();
+        look_at_folders(&mut rows, &root.text());
+        let is = |r: &SessionInfo| (r.cwd_missing, os::slashes(r.project.as_ref().unwrap_or(&r.cwd)).rsplit('/').next().unwrap().to_string(), r.repo.clone());
+        let garden = |missing| (missing, "garden".to_string(), Some("github.com/me/garden".to_string()));
+        assert_eq!(rows.iter().map(is).collect::<Vec<_>>(), [garden(false), garden(false), garden(true), (false, "plain".into(), None)]);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     /// Three profiles. `personal` shares main's `-w-gone` folder through a

@@ -89,6 +89,10 @@ export interface SessionInfo {
   limit: SessionLimit | null;
   /** A program asked Claude (`claude -p`), no person. Missing from machines that do not tell. */
   program?: boolean;
+  /** The folder of its project, when that is another one: that of the main checkout, for a worktree. */
+  project?: string;
+  /** Where the repository comes from, as "host/owner/name". */
+  repo?: string;
 }
 
 /** The conversation stopped at a usage limit and nothing has been answered since. Compare `resetsAt` with the clock. */

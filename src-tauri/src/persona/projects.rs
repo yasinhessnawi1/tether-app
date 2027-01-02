@@ -177,6 +177,8 @@ pub(crate) mod tests {
             bridge_session_id: None,
             limit: None,
             program: false,
+            project: None,
+            repo: None,
         }
     }
 

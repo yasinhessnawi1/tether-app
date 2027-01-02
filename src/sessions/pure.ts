@@ -85,6 +85,8 @@ export function sessionsSignature(sessions: SessionInfo[]): string {
         s.cwd,
         s.cwdMissing ? 1 : 0,
         s.program ? 1 : 0,
+        s.project ?? "",
+        s.repo ?? "",
         s.title,
         s.lastPrompt ?? "",
         s.gitBranch ?? "",

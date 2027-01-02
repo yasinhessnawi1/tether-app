@@ -6,6 +6,7 @@ import type { AppCtx } from "../ctx";
 import { h, relTime, basename, shortPath } from "../dom";
 import { openModal, errText } from "./modal";
 import { drop, icon, iconText, sign, type Icon, type Sign } from "../ui/icons";
+import { join, projectGroups, readByHand, setApart, unjoin, type ByHand, type ProjectGroup } from "./projects";
 import { openMenu, type MenuFacts, type MenuItem, type MenuLine } from "../ui/menu";
 import { sessionSays, wordOf } from "../ui/signs";
 import { askedIdeas, newButton, openIdea } from "../idea";
@@ -84,6 +85,7 @@ export interface Known { s: SessionInfo; title: string; account: string; /** its
 
 const LS_VIEW = "tether.ses.view";
 const LS_OPEN = "tether.ses.open";
+const LS_PROJECTS = "tether.ses.projects";
 const LS_LIMITS = "tether.ses.limits";
 const LS_COMBOS = "tether.ses.combos";
 const ARCHIVE_N = 40;
@@ -202,7 +204,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx, showQuestion: (
   moreBtn.setAttribute("aria-haspopup", "menu");
   const findEnd = iconBtn("x", "End the search (Esc)", "search-end");
   const accountsBtn = h("button", { type: "button", title: "Each account's sessions, on all your machines" }, "Accounts");
-  const byProjectBtn = h("button", { type: "button", title: "By machine, account and project" }, "Projects");
+  const byProjectBtn = h("button", { type: "button", title: "By project, with the sessions of all your devices" }, "Projects");
   const recentBtn = h("button", { type: "button" }, "Recent");
   const devicesBtn = h("button", { type: "button", title: "Your machines and what runs on them" }, "Devices");
   devicesBtn.setAttribute("data-action", "devices");
@@ -339,7 +341,9 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx, showQuestion: (
     return a;
   };
   const isOpen = (key: string, dflt: boolean) => (key in openState ? openState[key] : dflt);
-  const machineCollapsed = (m: Machine) => machines.length > 1 && !isOpen("m:" + m.id, true);
+  const deviceName = (id: string) => (id === "local" ? Here : machineName(id));
+  let byHand: ByHand = readByHand(lsGet(LS_PROJECTS));
+  const projectsOf = (some: readonly SessionInfo[]) => projectGroups(some, (m) => state.get(m)?.home ?? null, byHand);
   const setOpen = (key: string, v: boolean) => {
     openState[key] = v;
     const keys = Object.keys(openState);
@@ -705,9 +709,12 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx, showQuestion: (
     if (said.sign === "needs" && was !== undefined && was !== "needs") drop(signEl);
     signs.set(key, said.sign);
     const archived = archivedWhy(s) !== null;
-    const cls = "ses-row" + (under === null ? " ses-flat" : under === "account" ? " ses-under" : "") + (s.cwdMissing ? " ses-missing" : "") + (archived ? " ses-archived" : "") + (said.sign === "needs" ? " is-asking" : "");
+    const cls = "ses-row" + (under === null ? " ses-flat" : " ses-under") + (s.cwdMissing ? " ses-missing" : "") + (archived ? " ses-archived" : "") + (said.sign === "needs" ? " is-asking" : "");
     const row = h("div", { class: cls, "data-agent": s.live ? "free" : "each" }, signEl, h("span", { class: "ses-title" }, titleOf(s)));
     if (under === "account") row.appendChild(h("span", { class: "ses-row-sub" }, placeText(s)));
+    else if (under === "project") {
+      if (machines.length > 1) row.appendChild(h("span", { class: "ses-row-sub" }, deviceName(s.machine)));
+    }
     // the flat list has no account header, so the row names the account itself
     else if (under === null) {
       const where = (machines.length > 1 && s.machine !== "local" ? machineName(s.machine) + ": " : "") + (basename(s.cwd) || s.cwd);
@@ -847,8 +854,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx, showQuestion: (
   let level = 0;
   function header(cls: string, key: string, open: boolean, parts: (Node | string | null)[], title?: string, onToggle?: (open: boolean) => void): HTMLElement {
     const head = h("div", { class: "ses-head " + cls, "data-agent": "free" }, icon(open ? "open" : "closed"), ...parts);
-    level = cls === "ses-machine" ? 1 : cls.startsWith("ses-project") ? 3 : 2;
-    if (machines.length < 2 || view !== "project") level = Math.max(1, level - 1);
+    level = 1;
     line(head, key).setAttribute("aria-expanded", String(open));
     head.setAttribute("aria-level", String(level));
     if (title) head.title = title;
@@ -898,6 +904,43 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx, showQuestion: (
     accountGroups(machines.map((m) => ({ id: m.id, profiles: st(m.id).profiles, sessions: (st(m.id).sessions ?? []).filter(listed) })));
 
   /** Each account with its sessions, wherever they are. */
+  function projectMenu(g: ProjectGroup, all: readonly ProjectGroup[], x: number, y: number): void {
+    const change = (next: ByHand) => {
+      byHand = next;
+      lsSet(LS_PROJECTS, JSON.stringify(byHand));
+      render();
+    };
+    const on = (machine: string) => (machines.length > 1 ? " on " + deviceName(machine) : " here");
+    const there = g.places.filter((p) => p.folder && !p.sessions.every((s) => s.cwdMissing));
+    const first = there.find((p) => p.machine === "local") ?? there[0];
+    const several = g.places.length > 1;
+    const others = all.filter((o) => o !== g);
+    openMenu(x, y, [
+      // One for each device: its folder that was used last.
+      ...there.filter((p, i) => there.findIndex((o) => o.machine === p.machine) === i).map((p) => ({
+        label: "New session" + on(p.machine),
+        action: () => openNewSessionDialog(ctx, dialogData, { machine: p.machine, configDir: p.sessions[0].configDir, cwd: p.folder }),
+      })),
+      { label: "Open folder in Files", separatorBefore: true, action: () => first && ctx.setWorkspace({ machine: first.machine, root: first.folder }), disabled: !first },
+      { label: "Terminal in folder", action: () => first && ctx.openShell(first.machine, first.folder), disabled: !first },
+      {
+        label: "Join with another project...",
+        separatorBefore: true,
+        disabled: !others.length,
+        action: () => openMenu(x, y, others.slice(0, 20).map((o) => ({ label: o.name + (machines.length > 1 ? " (" + [...new Set(o.places.map((p) => deviceName(p.machine)))].join(", ") + ")" : ""), action: () => change(join(byHand, g.key, o.key)) }))),
+      },
+      ...g.joined.map((j) => ({ label: `Separate ${j.name} again`, action: () => change(unjoin(byHand, j.key)) })),
+      ...(several && !g.joined.length ? g.places.map((p) => ({ label: `Separate ${shortPath(p.folder, st(p.machine).home)}${machines.length > 1 ? " on " + deviceName(p.machine) : ""}`, action: () => change(setApart(byHand, p, true)) })) : []),
+      ...(g.key.startsWith("a:") ? [{ label: "Put it back with its project", action: () => change(g.places.reduce((was, p) => setApart(was, p, false), byHand)) }] : []),
+      {
+        label: "Archive the sessions here",
+        separatorBefore: true,
+        action: () => mark(g.sessions.filter((s) => !s.live), "archive"),
+        disabled: g.sessions.every((s) => s.live),
+      },
+    ]);
+  }
+
   function renderAccounts(frag: DocumentFragment, listed: (s: SessionInfo) => boolean, q: string): void {
     for (const m of machines) {
       const ms = st(m.id);
@@ -1080,156 +1123,61 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx, showQuestion: (
       else if (!shown.length) frag.appendChild(nothing(q));
       else if (shown.length > RECENT_N) frag.appendChild(h("div", { class: "ses-note" }, `${shown.length - RECENT_N} older sessions not shown. Search or switch to Accounts.`));
     } else {
-      const multi = machines.length > 1;
       for (const m of machines) {
-        const ms = st(m.id);
-        const sessions = ms.sessions ?? [];
-        const current = sessions.filter((s) => !away.has(s));
-        count(current);
-        const mKey = "m:" + m.id;
-        const mOpen = !multi || q !== "" || isOpen(mKey, true);
-        if (multi) {
-          frag.appendChild(
-            header("ses-machine", mKey, mOpen, [
-              h("span", { class: "ses-head-label" }, m.label || m.id),
-              !mOpen ? liveMark(sessions, true) : null,
-              h("span", { class: "ses-head-count" }, ms.sessions ? String(current.length) : ""),
-            ], m.kind === "ssh" ? "ssh " + m.id : m.kind === "peer" ? "Paired machine" : Here, (nowOpen) => {
-              // a collapsed ssh machine is not polled; catch up when it is opened
-              if (nowOpen && m.kind !== "local" && !ms.inflight && Date.now() >= (m.kind === "peer" ? ms.lastAt + OPENED_MS : ms.nextAt)) void loadSessions(m);
-            }),
-          );
-        }
-        if (!mOpen) continue;
-        if (ms.error) frag.appendChild(machineError(m, ms.error, false));
-        else if (!ms.sessions) frag.appendChild(h("div", { class: "ses-note" }, "Loading sessions..."));
-        for (const n of ms.notes) frag.appendChild(h("div", { class: "ses-note" }, n));
-
-        // accounts: profile order first, then config dirs only seen in sessions
-        const byAcc = new Map<string, SessionInfo[]>();
-        for (const s of sessions) {
-          if (!listed(s)) continue;
-          let a = byAcc.get(s.configDir);
-          if (!a) byAcc.set(s.configDir, (a = []));
-          a.push(s);
-        }
-        const order: string[] = [];
-        for (const p of ms.profiles ?? []) if (!q || byAcc.has(p.configDir)) order.push(p.configDir);
-        const rest = Array.from(byAcc.keys()).filter((k) => !order.includes(k));
-        const newest = (k: string) => (byAcc.get(k) ?? []).reduce((mx, s) => Math.max(mx, s.updatedAt), 0);
-        rest.sort((a, b) => newest(b) - newest(a));
-        order.push(...rest);
-        if (ms.sessions && !ms.error && !order.length) {
-          // each machine for itself, so what could be done stands below them all
-          if (!q) frag.appendChild(nothing(q));
-        }
-
-        for (const dir of order) {
-          const list0 = byAcc.get(dir) ?? [];
-          const prof = profileOf(m.id, dir);
-          const name = prof?.name ?? list0[0]?.profileName ?? basename(dir);
-          const aKey = `a:${m.id}:${dir}`;
-          const aOpen = q !== "" || isOpen(aKey, true);
-          const lim = accountLimit(m.id, dir);
-          const head = header(
-            "ses-account",
-            aKey,
-            aOpen,
-            [
-              h("span", { class: "ses-head-label" }, name),
-              lim ? h("span", { class: "ses-badge ses-badge-warn", title: limitText(lim, now) }, "until " + untilText(lim.resetsAt, now)) : null,
-              prof && !prof.loggedIn ? h("span", { class: "ses-head-sub" }, "not logged in") : null,
-              aOpen ? null : liveMark(list0, true),
-              h("span", { class: "ses-head-count" }, String(list0.length)),
-            ],
-          );
-          head.addEventListener("contextmenu", (e) => {
-            e.preventDefault();
-            const env = prof ? prof.envConfigDir : (list0[0]?.envConfigDir ?? null);
-            openMenu(e.clientX, e.clientY, [
-              { facts: accountFacts(prof, lim, [dir]) },
-              { label: "New session with this account", action: () => openNewSessionDialog(ctx, dialogData, { machine: m.id, configDir: dir }) },
-              { label: "Log in", action: () => void startLogin(ctx, m.id, name, env) },
-              { label: "Accounts & machines...", separatorBefore: true, action: () => ctx.settings("accounts") },
-            ]);
-          });
-          frag.appendChild(head);
-          if (!aOpen) continue;
-
-          const byProj = new Map<string, SessionInfo[]>();
-          for (const s of list0) {
-            let a = byProj.get(s.cwd);
-            if (!a) byProj.set(s.cwd, (a = []));
-            a.push(s);
+        const ms = state.get(m.id);
+        if (ms?.error) frag.appendChild(machineError(m, ms.error, machines.length > 1));
+        for (const n of ms?.notes ?? []) frag.appendChild(h("div", { class: "ses-note" }, (machines.length > 1 ? (m.label || m.id) + ": " : "") + n));
+      }
+      count(everything.filter((s) => !away.has(s)));
+      const groups = projectsOf(everything.filter(listed));
+      if (!groups.length && loading) frag.appendChild(h("div", { class: "ses-note" }, "Loading sessions..."));
+      else if (!groups.length && !q) frag.appendChild(nothing(q));
+      for (const g of groups) {
+        const key = "proj:" + g.key;
+        const ss = g.sessions;
+        const hasActive = activeKey != null && ss.some((s) => sessionKey(s) === activeKey);
+        const missing = ss.every((s) => s.cwdMissing);
+        const open = q !== "" || isOpen(key, hasActive || ss.some((s) => s.live) || now - ss[0].updatedAt < FRESH_MS);
+        const devices = [...new Set(g.places.map((p) => p.machine))];
+        const head = header(
+          "ses-project" + (missing ? " ses-missing" : ""),
+          key,
+          open,
+          [
+            h("span", { class: "ses-head-label" }, g.name),
+            h("span", { class: "ses-head-sub" }, machines.length > 1 ? devices.map(deviceName).join(", ") : ""),
+            open ? null : liveMark(ss, false),
+            open ? h("span", { class: "ses-head-count" }, String(ss.length)) : timeEl("ses-head-count", ss[0].updatedAt, ss.length + " · "),
+          ],
+          g.places.map((p) => (machines.length > 1 ? deviceName(p.machine) + ": " : "") + shortPath(p.folder, st(p.machine).home)).join("\n") + (missing ? "\nThis folder no longer exists." : ""),
+        );
+        head.addEventListener("contextmenu", (e) => {
+          e.preventDefault();
+          projectMenu(g, groups, e.clientX, e.clientY);
+        });
+        frag.appendChild(head);
+        if (!open) continue;
+        const expanded = showAll.has(key) || q !== "";
+        let n = expanded ? ss.length : Math.min(PER_PROJECT, ss.length);
+        // what runs, and the session that is open, are never behind "Show more"
+        if (!expanded) ss.forEach((s, i) => (s.live || sessionKey(s) === activeKey) && i >= n && (n = i + 1));
+        for (let i = 0; i < n; i++) {
+          if (rows >= MAX_ROWS) {
+            hidden += n - i;
+            break;
           }
-          const projs = Array.from(byProj.entries()).map(([cwd, ss]) => {
-            ss.sort((a, b) => b.updatedAt - a.updatedAt);
-            return { cwd, ss, newest: ss[0].updatedAt, live: ss.some((s) => s.live), missing: ss.every((s) => s.cwdMissing) };
+          frag.appendChild(sessionRow(ss[i], "project"));
+          rows++;
+        }
+        const more = ss.length - n;
+        if (more > 0 || (showAll.has(key) && ss.length > PER_PROJECT && q === "")) {
+          const row = line(h("div", { class: "ses-more ses-under" }, more > 0 ? `Show ${more} more` : "Show fewer"), "more:" + key);
+          row.addEventListener("click", () => {
+            if (more > 0) showAll.add(key);
+            else showAll.delete(key);
+            render();
           });
-          projs.sort((a, b) => b.newest - a.newest);
-          for (const p of projs) {
-            const pKey = `p:${m.id}:${dir}:${p.cwd}`;
-            const hasActive = activeKey != null && p.ss.some((s) => sessionKey(s) === activeKey);
-            const pOpen = q !== "" || isOpen(pKey, p.live || hasActive || now - p.newest < FRESH_MS);
-            const pHead = header(
-              "ses-project" + (p.missing ? " ses-missing" : ""),
-              pKey,
-              pOpen,
-              [
-                h("span", { class: "ses-head-label" }, basename(p.cwd) || p.cwd || "(no folder)"),
-                !pOpen ? liveMark(p.ss, false) : null,
-                pOpen ? h("span", { class: "ses-head-count" }, String(p.ss.length)) : timeEl("ses-head-count", p.newest, p.ss.length + " · "),
-              ],
-              shortPath(p.cwd, ms.home) + (p.missing ? "\nThis folder no longer exists." : ""),
-            );
-            pHead.addEventListener("contextmenu", (e) => {
-              e.preventDefault();
-              openMenu(e.clientX, e.clientY, [
-                { label: "New session here", action: () => openNewSessionDialog(ctx, dialogData, { machine: m.id, configDir: dir, cwd: p.cwd }) },
-                { label: "Open folder in Files", action: () => ctx.setWorkspace({ machine: m.id, root: p.cwd }), disabled: !p.cwd || p.missing },
-                { label: "Terminal in folder", action: () => ctx.openShell(m.id, p.cwd), disabled: !p.cwd || p.missing },
-                {
-                  label: "Archive the sessions here",
-                  separatorBefore: true,
-                  action: () => mark(p.ss.filter((s) => !s.live), "archive"),
-                  disabled: p.ss.every((s) => s.live),
-                },
-              ]);
-            });
-            frag.appendChild(pHead);
-            if (!pOpen) continue;
-            const expanded = showAll.has(pKey) || q !== "";
-            let n = expanded ? p.ss.length : Math.min(PER_PROJECT, p.ss.length);
-            // keep the active session visible even when it is past the first few
-            if (!expanded && hasActive) {
-              const idx = p.ss.findIndex((s) => sessionKey(s) === activeKey);
-              if (idx >= n) n = idx + 1;
-            }
-            for (let i = 0; i < n; i++) {
-              if (rows >= MAX_ROWS) {
-                hidden += n - i;
-                break;
-              }
-              frag.appendChild(sessionRow(p.ss[i], "project"));
-              rows++;
-            }
-            const more = p.ss.length - n;
-            if (more > 0) {
-              const moreRow = line(h("div", { class: "ses-more" }, `Show ${more} more`), "more:" + pKey);
-              moreRow.addEventListener("click", () => {
-                showAll.add(pKey);
-                render();
-              });
-              frag.appendChild(moreRow);
-            } else if (showAll.has(pKey) && p.ss.length > PER_PROJECT && q === "") {
-              const lessRow = line(h("div", { class: "ses-more" }, "Show fewer"), "more:" + pKey);
-              lessRow.addEventListener("click", () => {
-                showAll.delete(pKey);
-                render();
-              });
-              frag.appendChild(lessRow);
-            }
-          }
+          frag.appendChild(row);
         }
       }
       if (q && !loading && !everything.some(listed)) frag.appendChild(nothing(q));
@@ -1470,8 +1418,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx, showQuestion: (
     for (const m of machines) {
       const ms = st(m.id);
       if (m.kind !== "local") {
-        // collapsed only hides the machine in the project view; the recent view lists it all the same
-        if (!document.hasFocus() || (view === "project" && machineCollapsed(m))) continue;
+        if (!document.hasFocus()) continue;
         if (m.kind === "peer") {
           if (machines.some((x) => x.kind === "peer" && st(x.id).inflight) || !farDue(now, { ...ms, typed: typedAt(m.id) })) continue;
         } else {
@@ -1587,7 +1534,8 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx, showQuestion: (
       if (s && key !== activeKey) {
         // a group the user once collapsed would hide the row that just became active
         const group = groupsOf((x) => x.machine === s.machine && x.sessionId === s.sessionId && x.configDir === s.configDir).find((g) => g.sessions.length > 0);
-        for (const k of ["acc:" + (group?.key ?? ""), "m:" + s.machine, `a:${s.machine}:${s.configDir}`, `p:${s.machine}:${s.configDir}:${s.cwd}`]) {
+        const project = projectsOf(machines.flatMap((m) => state.get(m.id)?.sessions ?? [])).find((g) => g.sessions.some((x) => sessionKey(x) === key));
+        for (const k of ["acc:" + (group?.key ?? ""), "proj:" + (project?.key ?? "")]) {
           if (openState[k] === false) {
             setOpen(k, true);
             reopened = true;

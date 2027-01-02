@@ -1116,6 +1116,8 @@ mod tests {
                 bridge_session_id: None,
                 limit: None,
                 program: false,
+                project: None,
+                repo: Some(format!("github.com/person/{}", folder.to_lowercase())),
             });
         }
         serde_json::to_value(rows).unwrap()

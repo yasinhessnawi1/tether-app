@@ -87,6 +87,7 @@ const KEPT: Record<string, string> = {
   "tether.tab.active": "- what was open",
   "tether.ses.view": "- what was open",
   "tether.ses.open": "- what was open",
+  "tether.ses.projects": "- what was joined or separated in the menu of a project",
   "tether.ses.limits": "- what was found",
   "tether.ses.combos": "- what was found",
 };

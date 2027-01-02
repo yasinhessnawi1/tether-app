@@ -309,6 +309,46 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     return "one, put aside and brought back";
   });
 
+  await check("one entry for each project", async () => {
+    // A second computer, made up: the same repository in another folder there, one that is only called the same, and one of its own.
+    const real = { machines: api.listMachines, sessions: api.listSessions, profiles: api.listProfiles, notes: api.sessionScanNotes };
+    const far = "peer:made-up";
+    const back = one(".ses-toggle .ses-on").textContent!;
+    const mine = (await real.sessions("local")).find((s) => /garden-map/.test(s.cwd))!;
+    const there = (id: string, title: string, cwd: string, more: object) => ({ ...mine, machine: far, sessionId: `cccccccc-0000-4000-8000-00000000000${id}`, title, ownTitle: undefined, cwd, project: undefined, repo: undefined, live: null, limit: null, cwdMissing: false, updatedAt: Date.now() - Number(id) * 60_000, ...more });
+    const repo = "github.com/somebody/garden-map";
+    const heads = () => shown(".ses-project").map((e) => (e.querySelector(".ses-head-label")?.textContent ?? "") + ": " + (e.querySelector(".ses-head-sub")?.textContent ?? ""));
+    const wake = () => window.dispatchEvent(new Event("focus"));
+    api.listMachines = async () => [...(await real.machines()).filter((m) => m.kind === "local"), { id: far, label: "Shed PC", kind: "peer" }];
+    api.listSessions = async (m) => (m === far ? [there("1", "Water the map", "C:\\src\\plants", { repo }), there("2", "Copy the map", "D:\\garden-map", {}), there("3", "Mend the shed", "C:\\src\\shed", {})] : (await real.sessions(m)).map((s) => (/garden-map/.test(s.cwd) ? { ...s, repo } : s)));
+    api.listProfiles = async (m) => (m === far ? [] : real.profiles(m));
+    api.sessionScanNotes = async (m) => (m === far ? [] : real.notes(m));
+    try {
+      one(".ses-toggle button", "Projects").click();
+      wake();
+      const one2 = () => heads().filter((t) => /Shed PC/.test(t));
+      await must(() => one2().length === 2 && heads().some((t) => /^(garden-map|plants): .+/.test(t) && t.includes(", ")), () => "the projects are " + heads().join("; "), 40000);
+      if (heads().filter((t) => /garden-map|plants/.test(t)).length !== 1) throw new Error("the garden is there more than once: " + heads().join("; "));
+      await must(() => !!one(".ses-row", "Water the map") && /Shed PC/.test(one(".ses-row", "Water the map").textContent ?? ""), "the session does not say where it is");
+      if (env.pictures) await picture("dark-projects-of-all");
+      // Joined by hand, and apart again.
+      await click(shown(".ses-project").find((e) => /^shed/.test(e.querySelector(".ses-head-label")?.textContent ?? ""))!, "right");
+      if (env.pictures) await picture("dark-projects-menu");
+      await click(one(".ses-menu-item", "Join with another project"));
+      await click(shown(".ses-menu-item").find((e) => /^(garden-map|plants)/.test(e.textContent ?? ""))!);
+      await must(() => one2().length === 1, () => "after the join there is " + heads().join("; "));
+      await click(shown(".ses-project").find((e) => /Shed PC/.test(e.textContent ?? ""))!, "right");
+      await click(one(".ses-menu-item", "Separate shed again"));
+      await must(() => one2().length === 2, () => "after Separate there is " + heads().join("; "));
+    } finally {
+      Object.assign(api, { listMachines: real.machines, listSessions: real.sessions, listProfiles: real.profiles, sessionScanNotes: real.notes });
+      one(".ses-toggle button", back).click();
+      wake();
+      await must(() => !shown(".ses-row").some((e) => /Water the map/.test(e.textContent ?? "")), "the made-up computer stays", 40000);
+    }
+    return "one for the garden, with the sessions of both computers";
+  });
+
   await check("lower part", async () => {
     hd.ctx.setWorkspace({ machine: "local", root: env.cwd });
     const each: [string, () => boolean][] = [

@@ -92,6 +92,13 @@ pub struct SessionInfo {
     /// A program asked Claude (`claude -p`); no person sat at it. False when not known.
     #[serde(default)]
     pub program: bool,
+    /// The folder of the project: that of the main checkout, for a worktree. None: it is `cwd`, or the
+    /// machine does not tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// Where its repository comes from, as "host/owner/name", so that it is the same on every machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
