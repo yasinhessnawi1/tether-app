@@ -39,6 +39,7 @@ describe("Claude's lines around its prompt", () => {
       ["  ⏸ manual mode on · ? for shortcuts · ← for agents", FLOW],
       ["  ⏸ manual mode on · ? for shortcuts · ← for agents", FLOW, FLOW],
       ["  enter to view · x to stop", "❯" + FLOW.slice(1)],
+      ["  ⏸ auto mode on · ← for agents", "  ◯ garden-three-beds-continu…  ▰▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱▱▱▱  4/6 · 3h38m · ↓ 1.4m tokens"],
       ["  ⏸ manual mode on · ? for shortcuts · ← for agents · ↓ to ma…", "  ● main", AGENT, "  ◯ two-looks        ▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱  3s · ↓ 202 tokens"],
     ]) expect(of(SAID, BOX, ["  my own line", hint, ...list])?.below, hint).toEqual(["  my own line"]);
     // A line of the person's own that only looks a little like it stays.

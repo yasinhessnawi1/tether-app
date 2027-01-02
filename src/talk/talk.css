@@ -342,6 +342,8 @@ textarea.tk-beside-ask { height: auto; min-height: calc(48px * var(--text-scale,
 .tk-run:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .tk-run .tk-dot { margin: 0; align-self: center; }
 .tk-run b { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; color: var(--fg); }
+/* Nothing stands beside it: it may have the room. */
+.tk-run b:has(+ span:empty) { flex: 0 1 auto; min-width: 0; max-width: none; }
 .tk-run[aria-current] b { font-weight: 600; }
 .tk-run span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tk-run small { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: inherit; font-variant-numeric: tabular-nums; }
