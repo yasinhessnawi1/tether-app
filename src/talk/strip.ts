@@ -29,8 +29,8 @@ const SAID = /^\s?[●❯⏺∷✻✽✶✳✢·*∗⎿╭╰│▐▝▘█▛�
 const TIP = /^\s*⎿\s+Tip:/;
 /** What happened while the person was away. The page has it among what was said. */
 const RECAP = /^\s?※ recap:/;
-/** The first line of the list of agents, which the page has under its own box: the main conversation, chosen or not, or how many stand above. */
-const LIST = /^\s*(?:[❯>]\s+)?(?:[●◯○⏺]\s+main\b|↑ \d+ more$)/;
+/** The first line of the list of agents, which the page has under its own box: the main conversation, chosen or not. */
+const LIST = /^\s*(?:[❯>]\s+)?[●◯○⏺]\s+main\b/;
 
 /** A line that is nothing but choices, such as "1: Look   0: Dismiss". */
 export function choicesOf(s: string): Choice[] {
@@ -42,7 +42,7 @@ export function choicesOf(s: string): Choice[] {
 /** What the page has in a place of its own, or what only the terminal's keys can do. */
 const KNOWN = [
   /^\S+\s+(manual|plan|auto|accept edits|bypass permissions|default) mode( on)?$/i, /^\S+\s+(accept edits|bypass permissions) on$/i,
-  /^\d+ (background tasks?|shells?|agents?|local agents?|monitors?|bashes)$/i, /^[←→↑↓] (for|to)\b/, /^[←→↑↓] to…$/, /^enter to view/i, /^[↑↓]\/[↑↓] to select$/, /^(x|esc) to stop$/, /^\/tasks to see subagents$/, /^shift\+tab/i, /^esc to interrupt$/i, /^\? for shortcuts$/, /^(ctrl\+\S+ )+to /i,
+  /^\d+ (background tasks?|shells?|agents?|local agents?|monitors?|bashes)$/i, /^[←→↑↓] (for|to)\b/, /^[←→↑↓] to…$/, /^enter to view/i, /^[↑↓]\/[↑↓] to select$/, /^(x|esc) to stop$/, /^\/tasks to see subagents$/, /^…$/, /^shift\+tab/i, /^esc to interrupt$/i, /^\? for shortcuts$/, /^(ctrl\+\S+ )+to /i,
 ];
 const known = (s: string): boolean => KNOWN.some((k) => k.test(s.replace(/\s*\((shift\+tab|ctrl\+\S+|esc)[^)]*\)$/i, "").trim()));
 const EFFORT = /(^|\s{2,})\S \S+ · \/effort\s*$/;

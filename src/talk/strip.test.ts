@@ -39,7 +39,7 @@ describe("Claude's lines around its prompt", () => {
       ["  enter to view · x to stop · ctrl+x ctrl+k to stop all agents", "  ● main", "❯" + AGENTS[0].slice(1), ...AGENTS.slice(1)],
       ["  ↑/↓ to select · ctrl+x ctrl+k to stop all agents", "  ◯ main", "❯ ● general-purpose  Agent 1     10s · ↓ 120 tokens", ...AGENTS.slice(1)],
       ["  ⏸ manual mode on · /tasks to see subagents · esc to stop · ↓ to manage", "  ◯ main", ...AGENTS],
-      ["  enter to view · x to stop", "  ↑ 2 more", ...AGENTS],
+      ["  ⏸ manual mode on · /tasks to see subagents · esc to stop · …", "  ● main                    ↑ 2 more", ...AGENTS],
     ]) expect(of(SAID, BOX, ["  my own line", hint, "", ...list])?.below, hint).toEqual(["  my own line"]);
   });
   it("are also a question in a frame, right above the box", () => {
