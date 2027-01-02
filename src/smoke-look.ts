@@ -3684,7 +3684,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
           await key(KEY.enter);
           await must(() => runs().length === 5, () => "under the box stand " + runs().join(" | "));
           await key(KEY.escape);
-          if (!/^This conversation/.test(runs()[0]) || !/thermometer.*4 min · 12k tokens/.test(runs()[1]) || !/2 of 5 agents done · 1 h 5 min/.test(runs()[4])) throw new Error("under the box stand " + runs().join(" | "));
+          if (!/^This conversation/.test(runs()[0]) || !/thermometer.*4 min · 12k tokens/.test(runs()[1]) || !/2 of 5 agents done · 1 h 5 min/.test(runs()[2])) throw new Error("under the box stand " + runs().join(" | "));
           await still();
           await key(KEY.down);
           await key(KEY.down);
@@ -3696,16 +3696,23 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
           await key(KEY.escape);
           await key(KEY.escape);
           await must(() => !shown(".tk-side").length && document.activeElement === field(), "Escape did not lead back to the box");
-          // Pages that it only listens to are one line, which opens.
+          // Shells and pages that it listens to are one line for each kind, behind the agent. It opens.
           const pages = Array.from({ length: 13 }, (_, i) => ({ id: "p" + i, what: "watcher", name: `live updates for artifact https://claude.ai/artifact/Bed${i}-00000000-0000-4000-8000-00000000000${i % 10}`, at: 0, runs: true, how: "", inside: false, reads: false }));
-          lists.work = { can: true, items: [...work.slice(0, 1), ...pages] };
-          await must(() => runs().length === 3 && /^Live artifacts13/.test(runs()[2]), () => "with many pages there stand " + runs().join(" | "), 9000);
-          await both("runs-live");
-          await click(shown(".tk-run-fold")[0]);
-          await must(() => shown(".tk-run-live .tk-run").length > 3 && /^Bed0-/.test(shown(".tk-run-live .tk-run")[0].textContent ?? ""), () => "opened it shows " + runs().join(" | "));
-          await both("runs-live-open");
-          await click(shown(".tk-run-fold")[0]);
-          await must(() => runs().length === 3, "it does not close");
+          const shells = Array.from({ length: 7 }, (_, i) => ({ id: "s" + i, what: "command", name: "Waits for bed " + i, at: Date.now() - i * 240000, runs: true, how: "", inside: false, reads: true }));
+          lists.work = { can: true, items: [...shells, ...pages, work[2], work[0]] };
+          const folded = () => runs().length === 5 && /^Looks for frost/.test(runs()[1]) && /^Watches the rain/.test(runs()[2]) && /^Commands7/.test(runs()[3]) && /^Live artifacts13/.test(runs()[4]);
+          await must(folded, () => "with many of them there stand " + runs().join(" | "), 9000);
+          await both("runs-folded");
+          const fold = (name: string) => one(".tk-run-fold", name);
+          await click(fold("Live artifacts"));
+          await must(() => shown(".tk-run-all .tk-run").length > 3 && /^Bed0-/.test(shown(".tk-run-all .tk-run")[0].textContent ?? ""), () => "opened it shows " + runs().join(" | "));
+          await click(fold("Live artifacts"));
+          await must(folded, "it does not close");
+          await click(fold("Commands"));
+          await must(() => /^Waits for bed 0/.test(shown(".tk-run-all .tk-run")[0]?.textContent ?? ""), () => "opened it shows " + runs().join(" | "));
+          await both("runs-unfolded");
+          await click(fold("Commands"));
+          await must(folded, "the commands do not close");
           await click(field());
           if (gone !== "stop b1, stop m1, tell a1 Look at bed 9") throw new Error("it did " + gone);
         } finally {

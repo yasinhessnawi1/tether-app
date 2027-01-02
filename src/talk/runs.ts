@@ -20,10 +20,17 @@ export function shownOf<T extends { id: string }>(all: readonly T[], lines: numb
 /** What Claude calls a page that it only listens to. */
 const LIVE = /^live updates for artifact\s+/i;
 
-/** Pages that a session listens to do nothing by themselves, and there can be many: from two on they are one line. */
-export function apart<T extends { name: string }>(all: readonly T[]): { work: T[]; live: T[] } {
-  const live = all.filter((t) => LIVE.test(t.name));
-  return live.length < 2 ? { work: [...all], live: [] } : { work: all.filter((t) => !LIVE.test(t.name)), live };
+/** What only runs or listens, by its kind: from two on, each kind is one line. */
+const KINDS = ["commands", "monitors", "live"] as const;
+type Kind = (typeof KINDS)[number];
+const TITLES: Record<Kind, string> = { commands: "Commands", monitors: "Monitors", live: "Live artifacts" };
+type Named = Pick<Task, "what" | "name">;
+const kindOf = (t: Named): Kind | null => (LIVE.test(t.name) ? "live" : t.what === "command" ? "commands" : t.what === "watcher" ? "monitors" : null);
+
+/** Agents and workflows come first, each with a line of its own. Then what there is one of, and the kinds with more. */
+export function apart<T extends Named>(all: readonly T[]): { single: T[]; folds: { kind: Kind; all: T[] }[] } {
+  const kinds = KINDS.map((kind) => ({ kind, all: all.filter((t) => kindOf(t) === kind) }));
+  return { single: [...all.filter((t) => !kindOf(t)), ...kinds.flatMap((k) => (k.all.length === 1 ? k.all : []))], folds: kinds.filter((k) => k.all.length > 1) };
 }
 
 /** What tells them from each other: the end of the address. */
@@ -52,8 +59,8 @@ export class Runs {
   private round = 0;
   private was = "";
   private facts: Facts | null = null;
-  /** The pages it listens to are open to read. */
-  private unfolded = false;
+  /** The kinds that are open to read. */
+  private readonly unfolded = new Set<string>();
 
   constructor(private readonly hands: RunsHands) {
     this.el.addEventListener("keydown", (e) => {
@@ -133,41 +140,48 @@ export class Runs {
     const now = Date.now();
     const open = this.hands.current();
     const scale = Number(getComputedStyle(this.el).getPropertyValue("--text-scale")) || 1;
-    const { work, live } = apart(this.all);
-    const shown = shownOf(work, Math.floor(this.hands.room() / (20 * scale + 4)) - (live.length ? 1 : 0), open);
-    const more = work.length - shown.length;
-    const unfolded = this.unfolded || live.some((t) => t.id === open);
+    const { single, folds } = apart(this.all);
+    const shown = single.length ? shownOf(single, Math.floor(this.hands.room() / (20 * scale + 4)) - folds.length, open) : [];
+    const more = single.length - shown.length;
     const works = this.facts?.state === "answers";
-    const rows = shown.map((t) => ({ t, far: farOf(t), says: [t.waits && "waits", ranFor(t.at, now), t.tokens && tokensOf(t.tokens)].filter(Boolean).join(" · ") }));
-    const as = JSON.stringify([rows, more, open, works, unfolded, live.map((t) => [t.id, t.name])]);
+    const told = (some: Task[]) => some.map((t) => ({ t, far: farOf(t), says: [t.waits && "waits", ranFor(t.at, now), t.tokens && tokensOf(t.tokens)].filter(Boolean).join(" · ") }));
+    const rows = told(shown);
+    const kinds = folds.map(({ kind, all }) => ({ kind, n: all.length, rows: this.unfolded.has(kind) || all.some((t) => t.id === open) ? told(all) : null }));
+    const as = JSON.stringify([rows, more, open, works, kinds]);
     if (as === this.drawn) return;
     this.drawn = as;
     const had = this.el.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.id : undefined;
     const was = this.el.childElementCount;
-    const top = this.el.querySelector(".tk-run-live")?.scrollTop ?? 0;
+    const tops = new Map([...this.el.querySelectorAll<HTMLElement>(".tk-run-all")].map((e) => [e.dataset.kind, e.scrollTop]));
     this.el.hidden = !this.all.length;
     this.el.replaceChildren(
       ...(this.all.length ? [this.row("", null, "This conversation", works ? "works" : "", "", open === null, works)] : []),
       ...rows.map(({ t, far, says }) => this.row(t.id, t.id, t.name, t.does, [far, says].filter(Boolean).join(" · "), open === t.id, !t.waits)),
       ...(more > 0 ? [this.row("more", "", `${more} more`, "", "", false, false)] : []),
-      ...(live.length ? [this.fold(live.length, unfolded)] : []),
-      ...(live.length && unfolded ? [h("div", { class: "tk-run-live", role: "group", "aria-label": "Live artifacts" }, live.map((t) => this.row(t.id, t.id, liveName(t.name), "", "", open === t.id, true)))] : []),
+      ...kinds.flatMap(({ kind, n, rows }) => {
+        const all = rows && h("div", { class: "tk-run-all", role: "group", "aria-label": TITLES[kind] }, rows.map(({ t, says }) => this.row(t.id, t.id, liveName(t.name), "", says, open === t.id, !t.waits)));
+        if (all) all.dataset.kind = kind;
+        return [this.fold(kind, n, !!rows), ...(all ? [all] : [])];
+      }),
     );
-    const list = this.el.querySelector(".tk-run-live");
-    if (list) list.scrollTop = top;
+    for (const e of this.el.querySelectorAll<HTMLElement>(".tk-run-all")) e.scrollTop = tops.get(e.dataset.kind) ?? 0;
     if (had !== undefined) (this.rows().find((b) => b.dataset.id === had) ?? this.rows()[0] ?? null)?.focus();
     if (had !== undefined && this.el.hidden) this.hands.focus();
     if (was !== this.el.childElementCount) this.hands.moved();
   }
 
-  private fold(n: number, unfolded: boolean): HTMLElement {
-    const b = this.row("live:", null, "Live artifacts", String(n), "", false, true);
+  private fold(kind: Kind, n: number, open: boolean): HTMLElement {
+    const b = this.row("fold:" + kind, null, TITLES[kind], String(n), "", false, true, () => {
+      if (open) this.unfolded.delete(kind);
+      else this.unfolded.add(kind);
+      this.draw();
+    });
     b.classList.add("tk-run-fold");
-    b.setAttribute("aria-expanded", String(unfolded));
+    b.setAttribute("aria-expanded", String(open));
     return b;
   }
 
-  private row(id: string, to: string | null, name: string, does: string, says: string, open: boolean, on: boolean): HTMLElement {
+  private row(id: string, to: string | null, name: string, does: string, says: string, open: boolean, on: boolean, act = () => this.hands.open(to)): HTMLElement {
     const b = h(
       "button",
       { class: "tk-run", type: "button", tabIndex: id ? -1 : 0, "aria-current": open ? "true" : undefined, "data-agent": "never" },
@@ -177,12 +191,7 @@ export class Runs {
       h("small", null, says),
     );
     b.dataset.id = id;
-    b.addEventListener("click", (e) => {
-      if (!e.isTrusted) return;
-      if (id !== "live:") return this.hands.open(to);
-      this.unfolded = b.getAttribute("aria-expanded") !== "true";
-      this.draw();
-    });
+    b.addEventListener("click", (e) => e.isTrusted && act());
     return b;
   }
 }

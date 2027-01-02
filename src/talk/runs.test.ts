@@ -22,13 +22,17 @@ describe("what runs, under the box", () => {
   });
 });
 
-describe("pages that a session listens to", () => {
-  const live = (n: number) => ({ name: `live updates for artifact https://claude.ai/artifact/Bed${n}` });
-  const agent = { name: "Looks for frost" };
-  it("are one line from two on, and never push the work away", () => {
-    expect(apart([live(1), agent, live(2)])).toEqual({ work: [agent], live: [live(1), live(2)] });
-    expect(apart([live(1), agent])).toEqual({ work: [live(1), agent], live: [] });
-    expect(apart([{ name: "Says live updates for artifact" }, live(1), live(2)]).work).toHaveLength(1);
+describe("what only runs or listens", () => {
+  const live = (n: number) => ({ what: "watcher" as const, name: `live updates for artifact https://claude.ai/artifact/Bed${n}` });
+  const of = (what: "agent" | "workflow" | "command" | "watcher" | "other", name = what as string) => ({ what, name });
+  it("stands behind agents and workflows, and is one line for each kind from two on", () => {
+    const all = [of("command", "a"), live(1), of("watcher", "w"), of("command", "b"), of("workflow"), live(2), of("agent"), of("other")];
+    const { single, folds } = apart(all);
+    expect(single.map((t) => t.name)).toEqual(["workflow", "agent", "other", "w"]);
+    expect(folds.map((f) => [f.kind, f.all.length])).toEqual([["commands", 2], ["live", 2]]);
+  });
+  it("is a line like the others when there is one", () => {
+    expect(apart([of("command"), live(1), of("agent")])).toEqual({ single: [of("agent"), of("command"), live(1)], folds: [] });
   });
   it("are told from each other by the end of their address", () => {
     expect(liveName(live(7).name)).toBe("Bed7");
