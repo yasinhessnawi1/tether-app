@@ -1074,7 +1074,7 @@ pub fn run() {
             eprintln!("keeper: {n} terminals are back");
         }
     }
-    if !smoke_mode() && !cfg!(target_os = "macos") {
+    if (!smoke_mode() || smoke_look()) && !cfg!(target_os = "macos") {
         // No room of its own there yet, but its sessions can be in the one of a Mac.
         let place = if peer::online().is_ok() { lent::PLACE } else { lent::ALONE };
         let open = std::env::current_exe().and_then(|exe| lent::open(&ptys, &machines::config_dir(), place, &exe.to_string_lossy()));

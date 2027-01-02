@@ -21,8 +21,6 @@ import { type Box, gist, leftOf, type LookPart } from "./smoke-rules";
 import { CAREFUL_MS } from "./terminal/gate";
 import { as } from "./ui/who";
 
-/** Off the Mac the app opens its way in for questions and tools with `lent::open`, and a smoke run leaves that out. */
-const NO_DOOR = "the window run opens no way in for questions off the Mac; the app itself does";
 
 export interface LookEnv { hand: string | null; pictures: string | null; cwd: string; page: string | null; /** null: all of it */ part: LookPart | null; /** The rest of the screen may be shown: nobody works at it. */ screen: boolean }
 
@@ -75,7 +73,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
   /** Written as on a Mac. Elsewhere Tether's keys have Ctrl+Shift, and those for the size of text Ctrl. */
   const held = (code: string, mods: string[]) => {
     if (IS_MAC || !mods.includes("command")) return mods;
-    return code === KEY.minus || code === KEY.zero || code === KEY.a ? ["control"] : ["control", "shift"];
+    return ([KEY.equal, KEY.minus, KEY.zero, KEY.a] as string[]).includes(code) ? ["control"] : ["control", "shift"];
   };
   const key = (code: string, ...mods: string[]) => hand("key " + code + (mods.length ? " " + held(code, mods).join(",") : ""));
   const click = async (el: HTMLElement, button = "left"): Promise<void> => {
@@ -369,9 +367,9 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     return "3 tabs, the keyboard follows the click";
   });
 
-  /** What the stand-in says of itself, as the real one does. It repeats what it is given. */
+  /** What the stand-in says of itself, as the real one does. */
   const says = async (state: string, mark: string | null) => {
-    claude.sendText("\x1b]7501;state=" + state + ":app=x\x07\r");
+    claude.sendText("/state " + state + ":app=x\r");
     await must(() => mark === null || one(".lay-claude .term-tab-active").classList.contains(mark), () => "no mark for " + state + ": " + one(".lay-claude .term-tab-active").className);
     await sleep(100);
   };
@@ -968,7 +966,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await click(one(".wts-row", "Draw the garden map").querySelector<HTMLElement>(".wts-go")!);
     await must(() => inFront().includes("Draw the garden map"), () => "the row led to " + inFront());
     // It stops while another tab is in front: that is news until somebody looks.
-    claude.sendText("\x1b]7501;state=done:app=x\x07\r");
+    claude.sendText("/state done:app=x\r");
     one(".lay-claude .term-tab", "Give every plant its colour").click();
     await both("done", /^finished$/);
     await click(tab());
@@ -1042,7 +1040,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     }
     await click(tab("Draw the garden map"));
     // It stops out of sight: that is news, in grey.
-    claude.sendText("\x1b]7501;state=done:app=x\x07\r");
+    claude.sendText("/state done:app=x\r");
     tab("Give every plant its colour").click();
     await must(() => text(".top-finished") === "1 finished", () => "after it stopped the bar says " + JSON.stringify(text(".top-counts")));
     await click(one(".top-finished"));
@@ -1582,7 +1580,9 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
 
   /** Every colour a program can choose, and dimmed text, in the terminal panel. */
   const paint = async () => {
-    hd.shell!.sendText("clear; for i in 0 1 2 3 4 5 6 7; do printf '\\033[3%dm colour %d \\033[9%dmbright %d \\033[0m\\033[4%dm ground \\033[0m\\n' $i $i $i $i $i; done; printf '\\033[2mdimmed text\\033[0m usual \\033[2;31mdimmed red\\033[0m \\033[38;5;255mnearly white\\033[0m \\033[38;2;255;255;150mpale\\033[0m\\n'\r");
+    if (IS_WINDOWS) {
+      hd.shell!.sendText("clear; $e = [char]27; 0..7 | % { \"$e[3${_}m colour $_ $e[9${_}mbright $_ $e[0m$e[4${_}m ground $e[0m\" }; \"$e[2mdimmed text$e[0m usual $e[2;31mdimmed red$e[0m $e[38;5;255mnearly white$e[0m $e[38;2;255;255;150mpale$e[0m\"\r");
+    } else hd.shell!.sendText("clear; for i in 0 1 2 3 4 5 6 7; do printf '\\033[3%dm colour %d \\033[9%dmbright %d \\033[0m\\033[4%dm ground \\033[0m\\n' $i $i $i $i $i; done; printf '\\033[2mdimmed text\\033[0m usual \\033[2;31mdimmed red\\033[0m \\033[38;5;255mnearly white\\033[0m \\033[38;2;255;255;150mpale\\033[0m\\n'\r");
     await must(() => all(".lay-shell .xterm-dim").length > 0, "nothing was painted");
     await sleep(300);
   };
@@ -1765,14 +1765,15 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     return said.join("; ");
   });
 
+  if (IS_WINDOWS) await check("a program hears of the theme", async () => { throw new Skip("the console of Windows keeps this answer from the program"); });
   await check("theme for a program", async () => {
-    // As a program does that adapts to its ground: it asks, and wants to hear of a change.
+    // As a program does that adapts to its ground: it asks, and wants to hear of a change. On Windows it cannot hear it.
     await wants("Dark");
     hd.ctx.openShell("local", env.cwd);
     await must(() => hd.shell!.screenText().trim().length > 0, "the shell printed nothing", 10000);
     await sleep(300);
-    hd.shell!.sendText("clear; stty -echo -icanon; printf '\\033[?2031h\\033[?996n'; for i in 1 2 3; do IFS= read -r -d n a; echo \"heard-$i ${a##*;}\"; done; printf '\\033[?2031l'; stty echo icanon\r");
-    const heard = (i: number, what: string) => must(() => new RegExp("heard-" + i + " " + what).test(hd.shell!.screenText()), () => "not told " + i + " " + what + ": " + gist(hd.shell!.screenText()));
+    if (!IS_WINDOWS) hd.shell!.sendText("clear; stty -echo -icanon; printf '\\033[?2031h\\033[?996n'; for i in 1 2 3; do IFS= read -r -d n a; echo \"heard-$i ${a##*;}\"; done; printf '\\033[?2031l'; stty echo icanon\r");
+    const heard = async (i: number, what: string) => IS_WINDOWS || must(() => new RegExp("heard-" + i + " " + what).test(hd.shell!.screenText()), () => "not told " + i + " " + what + ": " + gist(hd.shell!.screenText()));
     await heard(1, "1");
     await wants("Light");
     await heard(2, "2");
@@ -1792,7 +1793,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     if (hd.ctx.theme() !== (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark")) throw new Error("not as the system: " + hd.ctx.theme());
     await wants("Dark");
     hd.shell!.closeAll();
-    return "asked, told of a change, and told of a terminal that stays dark";
+    return IS_WINDOWS ? "the terminal follows, and stays dark" : "asked, told of a change, and told of a terminal that stays dark";
   });
 
   await check("the menu bar", async () => {
@@ -2027,7 +2028,6 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
   });
 
   await check("cards", async () => {
-    if (!IS_MAC) throw new Skip(NO_DOOR);
     // Real questions, over the real way in. The stand-in prints what its hook was told.
     if (!env.pictures) throw new Skip("TETHER_SMOKE_PICTURES is not set");
     const app = await api.appEnv("TETHER_SMOKE_APP");
@@ -2451,6 +2451,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
   });
 
   await check("the one to talk to, awake", async () => {
+    if (IS_WINDOWS) throw new Skip("a persona cannot start on Windows yet");
     // A stand-in with the hooks, the tools and the terminal of the real one.
     await key(KEY.j, "command");
     await must(() => shown(".psn-write").length === 1, "Cmd+J does not lead to it");
@@ -4014,7 +4015,6 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
   };
 
   await check("answers on the page", async () => {
-    if (!IS_MAC) throw new Skip(NO_DOOR);
     return paged(answers);
   });
 
