@@ -195,6 +195,39 @@ fn only_by_click(view: &tauri::Webview, web: bool) -> tauri::Result<()> {
     })
 }
 
+/// A page in front keeps every key to itself, and no menu hears it on Windows as the one of a Mac does.
+/// So the web view gives up those of Tether. Alt is for letters: with Ctrl it is AltGr.
+#[cfg(windows)]
+fn gives_up_keys(view: &tauri::Webview) -> tauri::Result<()> {
+    use webview2_com::{AcceleratorKeyPressedEventHandler, Microsoft::Web::WebView2::Win32::{COREWEBVIEW2_KEY_EVENT_KIND, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_PHYSICAL_KEY_STATUS}};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
+    let app = view.app_handle().clone();
+    view.with_webview(move |v| {
+        let pressed = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else { return Ok(()) };
+            let (mut kind, mut key, mut how) = (COREWEBVIEW2_KEY_EVENT_KIND::default(), 0, COREWEBVIEW2_PHYSICAL_KEY_STATUS::default());
+            // SAFETY: all three outlive the calls; the last asks for the keys as they were at this press.
+            let held = unsafe {
+                args.KeyEventKind(&mut kind)?;
+                args.VirtualKey(&mut key)?;
+                args.PhysicalKeyStatus(&mut how)?;
+                [VK_CONTROL, VK_MENU, VK_SHIFT].map(|k| GetKeyState(k.into()) < 0)
+            };
+            let [true, false, shift] = held else { return Ok(()) };
+            if kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN && crate::app::key_in_page(&app, key, how.ScanCode, shift, how.WasKeyDown.as_bool()) {
+                // SAFETY: as above.
+                unsafe { args.SetHandled(true)? };
+            }
+            Ok(())
+        }));
+        let mut token = 0;
+        // SAFETY: called on the thread of the window; the view keeps the handler.
+        if let Err(e) = unsafe { v.controller().add_AcceleratorKeyPressed(&pressed, &mut token) } {
+            eprintln!("remote view: {e}");
+        }
+    })
+}
+
 #[cfg(not(any(target_os = "macos", windows)))]
 fn only_by_click(_: &tauri::Webview, _web: bool) -> tauri::Result<()> {
     Ok(())
@@ -408,6 +441,10 @@ pub async fn remote_view_show(app: AppHandle, account: String, tab: String, url:
         )
         .map_err(|e| format!("could not create the web view: {e}"))?;
     if let Err(e) = only_by_click(&view, account.starts_with(WEB_PREFIX)) {
+        eprintln!("remote view: {e}");
+    }
+    #[cfg(windows)]
+    if let Err(e) = gives_up_keys(&view) {
         eprintln!("remote view: {e}");
     }
     Ok(label)
