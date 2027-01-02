@@ -17,6 +17,7 @@ import { offer } from "./source/pure";
 import { type Check, type SmokeHandles, Skip, sleep, until } from "./smoke";
 import { checkNotch } from "./smoke-notch";
 import { type Box, gist, leftOf, type LookPart } from "./smoke-rules";
+import type { Row } from "./talk/pure";
 import { CAREFUL_MS } from "./terminal/gate";
 import { as } from "./ui/who";
 
@@ -3052,11 +3053,17 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       let works = false;
       let suggests: string | undefined;
       let agents = false;
+      let newRows: Row[] = [];
+      let goneRows: string[] = [];
+      let running = false;
       const real = { list: api.talkList, look: api.talkLook, mode: api.talkMode };
       api.talkList = async (_, what) => lists[what] ?? [];
       api.talkLook = async (tab, had) => {
         const s = await real.look(tab, had);
-        return "facts" in s ? { ...s, facts: { ...s.facts, live: true, blocks: null, suggests, agents, state: works ? "answers" : s.facts.state } } : s;
+        if (!("facts" in s)) return s;
+        const [rows, gone] = [[...s.rows, ...newRows], [...s.gone, ...goneRows]];
+        [newRows, goneRows] = [[], []];
+        return { ...s, rows, gone, facts: { ...s.facts, live: true, blocks: null, suggests, agents, background: running || s.facts.background, state: works ? "answers" : s.facts.state } };
       };
       try {
         const row = () => one(".tk-row").textContent ?? "";
@@ -3165,8 +3172,21 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
           // The recap and the list of agents, as Claude Code 2.1.358 draws them: the page has both in places of its own.
           const once = ["\u25CF Two beds are free.", "", "\u203B recap: Two beds were counted. (disable recaps in /config)", "", rule, "\u276F ", rule, "  my own line", "  \u2191/\u2193 to select", "", "\u276F \u25CF main", "  \u25EF general-purpose  Looks at the beds   2s", "  \u2193 4 more"];
           await new Promise<void>((r) => claude.frontTab()!.view.term.write("\x1b[2J\x1b[H" + once.join("\r\n"), r));
-          await must(() => strip() === "my own line", () => "with the recap and the agents the strip says " + strip());
-          await picture("dark-page-strip-once");
+          const recap: Row = { id: "recap-1", kind: "notice", name: "note", text: "Two beds were counted. (disable recaps in /config)", at: Date.now(), more: { recap: true } };
+          const had = lists.work;
+          lists.work = { can: true, items: ["Looks at the beds", "Counts the herbs"].map((name, i) => ({ id: "o" + i, what: "agent", name, at: Date.now() - 2000, runs: true, how: "", inside: false, reads: true })) };
+          newRows = [recap];
+          running = true;
+          const own = () => [shown(".tk-note").filter((e) => /Two beds were counted/.test(e.textContent ?? "")).length, shown(".tk-run").filter((e) => /Looks at the beds/.test(e.textContent ?? "")).length].join();
+          try {
+            await must(() => strip().trim() === "my own line" && own() === "1,1", () => "with the recap and the agents the strip says " + strip() + ", and the page has of its own " + own(), 15000);
+            await picture("dark-page-strip-once");
+          } finally {
+            lists.work = had;
+            goneRows = [recap.id];
+            running = false;
+          }
+          await must(() => own() === "0,0", () => "they stay: " + own(), 15000);
           await new Promise<void>((r) => claude.frontTab()!.view.term.write("\x1b[2J\x1b[H", r));
           await must(() => !shown(".tk-strip").length, "the strip stays");
         } finally {
