@@ -242,13 +242,23 @@ fn copy_in(dir: &Path, name: &str, data: &str) -> Result<String, String> {
     Ok(path.to_string_lossy().into_owned())
 }
 
-fn keep_in(dir: &Path, data: &str) -> Result<String, String> {
+/// What is in a picture that came as text, and its kind. `most`: in bytes.
+pub fn picture_of(data: &str, most: usize) -> Result<(Vec<u8>, &'static str), String> {
     use base64::Engine;
-    if data.len() > MOST / 3 * 4 + 4 {
-        return Err("This picture is larger than 10 MB.".into());
+    let large = || format!("This picture is larger than {} MB.", most as f64 / if most < 1 << 21 { 1e6 } else { 1048576.0 });
+    if data.len() > most / 3 * 4 + 4 {
+        return Err(large());
     }
     let bytes = base64::engine::general_purpose::STANDARD.decode(data).map_err(|_| "This picture could not be read.")?;
+    if bytes.len() > most {
+        return Err(large());
+    }
     let kind = kind(&bytes).ok_or("Claude Code takes PNG, JPEG, GIF and WebP. This is something else.")?;
+    Ok((bytes, kind))
+}
+
+fn keep_in(dir: &Path, data: &str) -> Result<String, String> {
+    let (bytes, kind) = picture_of(data, MOST)?;
     clean(dir);
     let name = format!("{}.{kind}", &crate::ask::new_key()[..24]);
     crate::peer::store::write_private(&dir.join(&name), &bytes)?;

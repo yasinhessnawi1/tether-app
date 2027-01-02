@@ -151,6 +151,8 @@ const COMMANDS: &[&str] = &[
     "persona_resize",
     "persona_ack",
     "persona_say",
+    "persona_picture",
+    "persona_file",
     "persona_unsay",
     "persona_send",
     "persona_stop",

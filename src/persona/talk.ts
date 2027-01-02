@@ -1,8 +1,12 @@
 import { api, type PersonaEvent, type PersonaShown, type PersonaTurn } from "../api";
-import { clear, h } from "../dom";
+import { basename, clear, h, slashes } from "../dom";
+import { DROPPED, type Dropped } from "../terminal/term";
+import { visible } from "../unseen";
+import { errText } from "../viewer/ui";
 import { calmButton } from "./button";
 import { quiet } from "./parts";
 import { dayKey, dayLine, emptyLine, fromLine, goneLine, hintLine, isForgotten, keyDoes, notedAt, partsOf, timeOf, tooLong, turnActs, turnLine, type Block } from "./pure";
+import { blockOf, pastedBlock, urlOf } from "./shown";
 import type { Look } from "./words";
 
 /** So many messages at once. */
@@ -22,6 +26,8 @@ export interface TalkActs {
   failed(e: unknown): void;
   /** Takes back what it noted. */
   undo(note: string): void;
+  /** The person chooses files. */
+  files(): Promise<string[]>;
   /** A step in the field went well, so what was said of the one before is over. */
   went(): void;
 }
@@ -104,6 +110,15 @@ export function mountTalk(acts: TalkActs): Talk {
     return el;
   };
 
+  /** Small, and at a press as large as there is room. */
+  const picture = (name: string): HTMLElement => {
+    const img = h("img", { alt: "The picture you showed" });
+    const el = h("button", { class: "psn-picture", type: "button", title: "Larger or smaller", "aria-expanded": "false" }, img);
+    el.addEventListener("click", () => el.setAttribute("aria-expanded", String(el.classList.toggle("is-large"))));
+    api.personaPicture(acts.id, name).then((data) => (img.src = urlOf(data)), (e) => el.replaceWith(h("div", { class: "psn-dim" }, errText(e))));
+    return el;
+  };
+
   const row = (t: PersonaTurn, was: HTMLElement | null): HTMLElement => {
     const now = Date.now();
     if (isForgotten(t)) return h("article", { class: "psn-turn is-forgotten", "data-n": t.n }, h("div", { class: "psn-dim" }, goneLine(t, now)));
@@ -112,6 +127,7 @@ export function mountTalk(acts: TalkActs): Talk {
     const { back, send } = turnActs(t);
     const parts = t.parts.map((p, i) => {
       if ("typed" in p) return h("div", { class: "psn-typed" }, p.typed);
+      if ("picture" in p) return picture(p.picture);
       const lines = p.pasted.split("\n").length;
       return h(
         "details",
@@ -242,6 +258,8 @@ export function mountTalk(acts: TalkActs): Talk {
 
   let blocks: Block[] = [];
   let sending = false;
+  /** So many are on their way into the message. */
+  let coming = 0;
   /** Writing starts it once. When that fails, the next click or sending tries again, not each key. */
   let woke = false;
   const above = h("div", { class: "psn-blocks" });
@@ -252,12 +270,13 @@ export function mountTalk(acts: TalkActs): Talk {
   const send = h("button", { class: "btn btn-primary", type: "button", onClick: () => void go() }, "Send");
   const turnOn = h("button", { class: "btn", type: "button", hidden: true, onClick: () => acts.on() }, "Switch it on");
   const stop = h("button", { class: "btn", type: "button", hidden: true, onClick: () => run(api.personaStop(acts.id)) }, "Stop");
-  const write = h("div", { class: "tk-foot" }, h("div", { class: "tk-box psn-box" }, h("div", { class: "tk-field-box" }, above, field, h("div", { class: "tk-box-foot" }, hint, turnOn, stop, send)), h("div", { class: "tk-row" }, about)));
+  const addFile = h("button", { class: "tk-quiet", type: "button", title: "Show it pictures or text files. You can also paste or drop them here.", "aria-label": "Add pictures or files" }, "+ File");
+  const write = h("div", { class: "tk-foot" }, h("div", { class: "tk-box psn-box" }, h("div", { class: "tk-field-box" }, above, field, h("div", { class: "tk-box-foot" }, hint, turnOn, stop, send)), h("div", { class: "tk-row" }, addFile, about)));
 
   const fit = () => {
     const parts = partsOf(blocks, field.value);
     const why = tooLong(parts);
-    send.disabled = sending || !parts.length || why !== null || !shown?.on;
+    send.disabled = sending || coming > 0 || !parts.length || why !== null || !shown?.on;
     turnOn.hidden = !shown || shown.on;
     const text = why ?? hintLine(!!shown?.on);
     if (hint.textContent !== text) hint.textContent = text;
@@ -268,6 +287,8 @@ export function mountTalk(acts: TalkActs): Talk {
   const drawBlocks = () => {
     clear(above);
     blocks.forEach((b, i) => {
+      const out = h("button", { class: "tk-quiet", type: "button", "aria-label": "Take this out", onClick: () => ((blocks = blocks.filter((_, k) => k !== i)), drawBlocks(), field.focus()) }, "Remove");
+      if (b.picture) return void above.append(h("div", { class: "psn-block" }, h("img", { class: "psn-thumb", src: urlOf(b.picture), alt: "" }), h("div", { class: "psn-what" }, h("b", null, "Picture"), h("span", { class: "psn-dim" }, " " + b.text)), out));
       const lines = b.text.split("\n").length;
       above.append(
         h(
@@ -275,7 +296,7 @@ export function mountTalk(acts: TalkActs): Talk {
           { class: "psn-block" + (b.own ? " is-own" : "") },
           h("div", { class: "psn-what" }, h("b", null, b.own ? "Your words" : "Pasted"), h("span", { class: "psn-dim" }, ` ${lines} ${lines === 1 ? "line" : "lines"}`), h("pre", { tabIndex: 0 }, b.text)),
           !b.own && quiet(calmButton("These are my words", () => ((b.own = true), drawBlocks(), field.focus()))),
-          h("button", { class: "tk-quiet", type: "button", "aria-label": "Take this out", onClick: () => ((blocks = blocks.filter((_, k) => k !== i)), drawBlocks(), field.focus()) }, "Remove"),
+          out,
         ),
       );
     });
@@ -286,11 +307,37 @@ export function mountTalk(acts: TalkActs): Talk {
     if (!woke) woke = acts.wake();
   };
 
+  /** Pictures and files, one after the other. One that does not go says why, and the others stay. */
+  const take = async (all: [string, () => Promise<Block>][]) => {
+    let wrong: string | null = null;
+    coming++;
+    fit();
+    for (const [name, one] of all) {
+      try {
+        blocks.push(await one());
+      } catch (e) {
+        wrong = `${visible(name || "The picture")} was not added: ${errText(e)}`;
+      }
+      drawBlocks();
+    }
+    coming--;
+    fit();
+    if (wrong) return acts.failed(wrong);
+    acts.went();
+    writes();
+  };
+  const takePaths = (paths: string[]) => void take(paths.map((p) => [basename(p), async () => blockOf(basename(p), await api.personaFile(p))]));
+  addFile.addEventListener("click", (e) => e.isTrusted && void acts.files().then((all) => (field.focus(), all.length && takePaths(all)), acts.failed));
+
   /** Pasted or dropped. It never joins what is typed: nobody could tell afterwards whose words they were. */
   const show = (e: Event, from: DataTransfer | null) => {
     e.preventDefault();
     const text = from?.getData("text/plain") ?? "";
-    if (!text.trim()) return acts.failed("Only text can be shown to it yet.");
+    const files = [...(from?.files ?? [])];
+    // With files a file manager puts their names there. A program that gives text and its picture means the text.
+    const names = text.split(/\r\n?|\n/).filter(Boolean).map((l) => l.split(/[\\/]/).pop());
+    if (files.length && names.every((n) => files.some((f) => f.name === n))) return void take(files.map((f) => [f.name, () => pastedBlock(f)]));
+    if (!text.trim()) return acts.failed("There is nothing in it that it could look at or read.");
     blocks.push({ text, own: false });
     drawBlocks();
     acts.went();
@@ -347,8 +394,18 @@ export function mountTalk(acts: TalkActs): Talk {
   api.personaWatch(acts.id, hear).then(more, acts.failed);
   fit();
 
+  const el = h("div", { class: "psn-talk" }, scroll, aloud, write);
+  el.addEventListener(DROPPED, (e) => {
+    const { paths, path, text } = (e as CustomEvent<Dropped>).detail;
+    if (paths.length || path) return takePaths((paths.length ? paths : [path!]).map(slashes));
+    if (!text?.trim()) return;
+    blocks.push({ text, own: false });
+    drawBlocks();
+    writes();
+  });
+
   return {
-    el: h("div", { class: "psn-talk" }, scroll, aloud, write),
+    el,
     update(s) {
       // As text: it may be the same object as before, with something new in it.
       const is = { places: JSON.stringify([s.places, s.since, s.overview.projects.map((p) => [p.name, p.sessions.map((x) => x.id), p.waits.map((w) => [w.id, w.called])])]), notes: JSON.stringify(s.notes) };

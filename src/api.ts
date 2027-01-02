@@ -391,7 +391,9 @@ export interface PersonaUsed { usd: number; turns: number }
 export interface PersonaChanged { file: string; was: string | null; is: string | null; sha: string }
 
 /** Only what was typed is the word of the person. */
-export type PersonaPart = { typed: string } | { pasted: string };
+/** picture: its name in the talk; what it shows when it is sent. */
+export type PersonaPart = { typed: string } | { pasted: string } | { picture: string };
+export type PersonaGiven = { picture: string } | { text: string };
 
 export type PersonaEnd = { end: "answered" } | { end: "stopped" } | { end: "blocked" } | { end: "failed"; why: string } /** begun: an answer or a change was under way, so it is not sent again by itself. */
   | { end: "limit"; until: number | null; begun: boolean };
@@ -740,6 +742,8 @@ export const api = {
   /** Takes back what has not gone out. */
   personaUnsay: (id: PersonaId, n: number) => invoke<void>("persona_unsay", { id, n }),
   /** Sends one that was held. */
+  personaPicture: (id: PersonaId, name: string) => invoke<string>("persona_picture", { id, name }),
+  personaFile: (path: string) => invoke<PersonaGiven>("persona_file", { path }),
   personaSend: (id: PersonaId, n: number) => invoke<void>("persona_send", { id, n }),
   /** Stops the answer under way. */
   personaStop: (id: PersonaId) => invoke<void>("persona_stop", { id }),

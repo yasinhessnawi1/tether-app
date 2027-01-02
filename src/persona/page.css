@@ -128,3 +128,8 @@
 .psn-narrow .psn-bar kbd { display: none; }
 /* Its words stand under the words above it. */
 .psn-root .psn-earlier { margin-left: -0.8rem; }
+.psn-thumb { width: 4.5rem; height: 3.5rem; border-radius: 4px; object-fit: cover; }
+.psn-picture { display: block; max-width: 100%; margin: 0.4rem 0; padding: 0; border: 0; border-radius: 6px; background: none; cursor: zoom-in; }
+.psn-picture img { display: block; max-width: 100%; max-height: 12rem; border-radius: 6px; }
+.psn-picture.is-large { cursor: zoom-out; }
+.psn-picture.is-large img { max-height: none; }

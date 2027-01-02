@@ -171,22 +171,23 @@ export const mayWake = (s: PersonaShown | null, state: PersonaState | null): boo
 
 /** What an empty talk says, and the line under the field. */
 export const emptyLine = (name: string, on: boolean, project?: string): string => `Nothing has been said yet. ${name} knows ${project === undefined ? "the projects you ticked" : project + " and no other project"}. ${on ? "It starts when you click into the field or write." : "It is off. Switch it on, and it starts when you write."}`;
-export const hintLine = (on: boolean): string => (on ? "Enter sends · Shift+Enter: new line · what you paste counts as shown, not as said" : "It is off, so nothing can be sent yet.");
+export const hintLine = (on: boolean): string => (on ? "Enter sends · Shift+Enter: new line · what you paste or add counts as shown, not as said" : "It is off, so nothing can be sent yet.");
 
 // ---------------------------------------------------------------- the field
 
 export const LONGEST = 20_000;
 
-/** What was pasted or dropped. own: the person said that these are their words. */
-export interface Block { text: string; own: boolean }
+/** What was pasted or dropped. own: the person said that these are their words. picture: what it shows; the text is its name then. */
+export interface Block { text: string; own: boolean; picture?: string }
 
 /** The message as it goes out: what was pasted first, as it stands above the field. */
 export function partsOf(blocks: readonly Block[], typed: string): PersonaPart[] {
-  const all: PersonaPart[] = blocks.map((b) => (b.own ? { typed: b.text } : { pasted: b.text }));
-  return [...all, { typed }].filter((p) => textOf(p).trim() !== "");
+  const all: PersonaPart[] = blocks.map((b) => (b.picture ? { picture: b.picture } : b.own ? { typed: b.text } : { pasted: b.text }));
+  return [...all, { typed }].filter((p) => "picture" in p || textOf(p).trim() !== "");
 }
 
-export const textOf = (p: PersonaPart): string => ("typed" in p ? p.typed : p.pasted);
+/** A picture has no words. */
+export const textOf = (p: PersonaPart): string => ("typed" in p ? p.typed : "pasted" in p ? p.pasted : "");
 
 /** Why it cannot be sent, or null. */
 export function tooLong(parts: readonly PersonaPart[]): string | null {

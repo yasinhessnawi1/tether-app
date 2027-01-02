@@ -143,6 +143,8 @@
     "allow-source-news",
     "allow-source-begin",
     "allow-persona-show",
+    "allow-persona-picture",
+    "allow-persona-file",
     "allow-persona-projects",
     "allow-persona-bounds",
     "allow-persona-quiet",

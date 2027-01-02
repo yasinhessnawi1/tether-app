@@ -36,6 +36,7 @@ mod memory;
 pub mod notes;
 pub mod overview;
 mod passed;
+pub mod pictures;
 pub mod projects;
 pub mod said;
 pub mod speak;

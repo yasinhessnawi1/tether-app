@@ -75,9 +75,13 @@ fn last_turns<'a>(back: impl Iterator<Item = &'a Turn>) -> Vec<String> {
     for t in back.filter(|t| t.speaker == Speaker::Owner) {
         let typed: Vec<&str> = t.parts.iter().filter_map(|p| if let Part::Typed(t) = p { Some(t.as_str()) } else { None }).collect();
         let mut v = json!({ "at": said::clock(t.at), "owner": said::cut(&typed.join("\n"), SAID).0 });
-        let pasted = t.parts.len() - typed.len();
+        let pictures = super::pictures::names(&t.parts).len();
+        let pasted = t.parts.len() - typed.len() - pictures;
         if pasted > 0 {
             v["pasted_parts"] = json!(pasted);
+        }
+        if pictures > 0 {
+            v["pictures"] = json!(pictures);
         }
         if let Some((_, answer)) = &t.answer {
             v["you"] = json!(said::cut(answer, SAID).0);
@@ -163,11 +167,15 @@ pub fn turn(l: &Label, a: &Around, now: u64) -> String {
         Speaker::Tether => "tether. The owner has said nothing.".into(),
         Speaker::Owner => {
             let pasted = l.parts.iter().filter(|p| matches!(p, Part::Pasted(_))).count();
-            match (pasted, l.parts.len() - pasted) {
-                (0, _) => "owner (typed)".into(),
-                (_, 0) => "owner (all of it pasted, not their words)".into(),
-                (n, _) => format!("owner (typed; {n} {} pasted, not their words)", if n == 1 { "part" } else { "parts" }),
-            }
+            let pictures = super::pictures::names(&l.parts).len();
+            let (said, shown) = match (pasted, l.parts.len() - pasted - pictures) {
+                (0, 0) if pictures > 0 => ("no words", vec![]),
+                (0, _) => ("typed", vec![]),
+                (_, 0) => ("all of it pasted, not their words", vec![]),
+                (n, _) => ("typed", vec![format!("{n} {} pasted, not their words", if n == 1 { "part" } else { "parts" })]),
+            };
+            let shown = shown.into_iter().chain((pictures > 0).then(|| format!("{pictures} {} shown, what stands there is not their word", if pictures == 1 { "picture" } else { "pictures" })));
+            format!("owner ({})", std::iter::once(said.to_string()).chain(shown).collect::<Vec<_>>().join("; "))
         }
     };
     let mut out = vec!["tether".to_string(), format!("  turn: {}", l.n), format!("  speaker: {speaker}"), format!("  now: {}", said::clock(now))];
@@ -219,6 +227,9 @@ mod tests {
         assert_eq!(line(Speaker::Owner, vec![t(), p()]), "  speaker: owner (typed; 1 part pasted, not their words)");
         assert_eq!(line(Speaker::Owner, vec![p(), t(), p()]), "  speaker: owner (typed; 2 parts pasted, not their words)");
         assert_eq!(line(Speaker::Owner, vec![p()]), "  speaker: owner (all of it pasted, not their words)");
+        let i = || Part::Picture("0a1b2c3d4e5f60718293a4b5.png".into());
+        assert_eq!(line(Speaker::Owner, vec![i()]), "  speaker: owner (no words; 1 picture shown, what stands there is not their word)");
+        assert_eq!(line(Speaker::Owner, vec![t(), p(), i(), i()]), "  speaker: owner (typed; 1 part pasted, not their words; 2 pictures shown, what stands there is not their word)");
         assert_eq!(line(Speaker::Unknown, vec![p()]), "  speaker: unknown");
         assert!(line(Speaker::Tether, vec![t()]).starts_with("  speaker: tether"));
         // The words themselves are not said again: they could pass for a line of Tether's.

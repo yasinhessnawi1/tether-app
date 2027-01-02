@@ -19,7 +19,7 @@ use super::passed;
 use super::speak::{has_key, mark, name};
 use super::tab::Account;
 use super::talk::{Part, Turn};
-use super::{lock, said, Id, Personas};
+use super::{lock, pictures, said, Id, Personas};
 use crate::shelf;
 
 pub(super) const FILE: &str = "forgotten.jsonl";
@@ -196,9 +196,10 @@ pub struct Goes {
 }
 
 fn said(t: &Turn) -> Said {
-    let of = |pasted: bool| t.parts.iter().filter(move |p| matches!(p, Part::Pasted(_)) == pasted).map(Part::text);
+    let of = |pasted: bool| t.parts.iter().filter(move |p| !matches!(p, Part::Picture(_)) && matches!(p, Part::Pasted(_)) == pasted).map(Part::text);
     let typed = of(false).collect::<Vec<_>>().join("\n");
     let text = if typed.is_empty() { of(true).collect::<Vec<_>>().join("\n") } else { typed };
+    let text = if text.is_empty() { "A picture".into() } else { text };
     Said { n: t.n, at: t.at, text: said::cut(&text, SHORT).0, pasted: of(true).count(), answer: t.answer.as_ref().map(|(_, a)| said::cut(a, WHOLE).0), names: t.names.clone() }
 }
 
@@ -313,7 +314,9 @@ impl Personas {
             self.all_agreed(id, dir)?;
             self.kept(id, dir, |k| k.talk.get(n).is_some_and(|t| t.at == at))?.then_some(()).ok_or("This message is not there any more.")?;
             let (line, goes) = self.with_it(id, dir, n, accounts)?;
+            let shown = self.kept(id, dir, |k| k.talk.get(n).map(|t| pictures::names(&t.parts)))?.unwrap_or_default();
             append(dir, &self.kept(id, dir, |k| k.key())??, &line)?;
+            pictures::remove(dir, &shown)?;
             goes
         };
         self.goes_out(id, dir)?;

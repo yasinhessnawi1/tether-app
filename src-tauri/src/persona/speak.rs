@@ -18,7 +18,7 @@ use super::list::{self, Named, Ours};
 use super::projects::{may_see, Known, Project, Sight};
 use super::tab::Account;
 use super::talk::{self, By, Do, End, Label, Part, Speaker, Talk, View};
-use super::{is_on, is_there, lock, overview, said, who, write_private, Id, Personas, ProjectId};
+use super::{is_on, is_there, lock, overview, pictures, said, who, write_private, Id, Personas, ProjectId};
 use crate::shelf;
 
 /// What the last look found counts for so long as news, in milliseconds.
@@ -591,10 +591,28 @@ impl Personas {
         if let Some(p) = &about {
             list::project(&p.to_string(), &self.open(id, dir)?.1)?;
         }
-        let (n, _) = self.talk(id, dir, |t| t.say(parts, about, shelf::now()))?;
+        let mut shown = Vec::new();
+        let n = parts
+            .into_iter()
+            .map(|p| {
+                let Part::Picture(data) = p else { return Ok(p) };
+                shown.push(pictures::keep(dir, &data)?);
+                Ok(Part::Picture(shown[shown.len() - 1].clone()))
+            })
+            .collect::<Result<Vec<Part>, String>>()
+            .and_then(|parts| self.talk(id, dir, |t| t.say(parts, about, shelf::now()))?.0);
+        if n.is_err() {
+            let _ = pictures::remove(dir, &shown);
+        }
         let n = n?;
         self.wake(id, dir, accounts);
         Ok(n)
+    }
+
+    /// What a picture in its talk shows, for the page.
+    pub fn picture(&self, id: &Id, dir: &Path, name: &str) -> Result<String, String> {
+        self.kept(id, dir, |k| k.talk.theirs().any(|t| pictures::names(&t.parts).iter().any(|n| n == name)))?.then_some(()).ok_or("This picture is not there any more.")?;
+        pictures::show(dir, name).map(|p| p.0)
     }
 
     /// The person sends one that was held.
@@ -632,7 +650,12 @@ impl Personas {
     }
 
     pub fn take_back(&self, id: &Id, dir: &Path, n: u64) -> Result<(), String> {
-        self.talk(id, dir, |t| t.take_back(n))?.0
+        let (shown, _) = self.talk(id, dir, |t| {
+            let shown = t.get(n).map(|t| pictures::names(&t.parts)).unwrap_or_default();
+            // One that has reached Claude stays, and so does what it shows.
+            t.take_back(n).map(|()| if t.get(n).is_none() { shown } else { Vec::new() })
+        })?;
+        pictures::remove(dir, &shown?)
     }
 
     /// Stops the answer under way. When there is none this does nothing.
@@ -775,6 +798,12 @@ fn turn_now(id: &Id, t: &talk::Turn, now: Option<Sight>) -> Option<talk::Turn> {
         may_see(t.open.as_deref(), said.as_slice(), now)
     });
     Some(talk::Turn { answer, ..t.clone() })
+}
+
+/// The same for a message that may be under way still, so that nobody has written down yet what it is about.
+pub(super) fn sees(id: &Id, t: &talk::Turn, now: Sight) -> bool {
+    let whose = t.whose.clone().unwrap_or_else(|| whose(id, &t.parts, t.about.as_ref(), now.known));
+    turn_now(id, &talk::Turn { whose: Some(whose), ..t.clone() }, Some(now)).is_some()
 }
 
 /// Whose memory a message belongs to: every project that the person names in their own words, and the one
@@ -1007,6 +1036,25 @@ mod tests {
         }
         drop(all);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_picture_is_closed_where_its_words_are() {
+        let ids = ["p-0000000a", "p-0000000b"].map(|p| ProjectId::parse(p).unwrap());
+        let of = |name: &str| Project { name: name.into(), ..Project::default() };
+        let known: Known = [(ids[0].clone(), of("Shop")), (ids[1].clone(), of("Garden"))].into();
+        let picture = || Part::Picture("0a1b2c3d4e5f60718293a4b5.png".into());
+        let mut t = Talk::default();
+        t.say(vec![picture()], None, 1).unwrap();
+        t.say(vec![Part::Typed("This is the garden".into()), picture()], None, 2).unwrap();
+        t.say(vec![picture()], Some(ids[1].clone()), 3).unwrap();
+        let may = |open: &[ProjectId]| {
+            let mut all: Vec<(u64, bool)> = t.theirs().map(|t| (t.at, sees(&Id::Varde, t, Sight { known: &known, open, one: false }))).collect();
+            all.sort_unstable();
+            all.into_iter().map(|a| a.1).collect::<Vec<_>>()
+        };
+        assert_eq!(may(&ids), [true; 3]);
+        assert_eq!(may(&ids[..1]), [true, false, false]);
     }
 
     #[test]

@@ -234,6 +234,8 @@ describe("the field", () => {
   it("keeps what was pasted apart from what was typed", () => {
     expect(partsOf([{ text: "a page", own: false }, { text: "my list", own: true }, { text: " \n", own: false }], "What do you think?")).toEqual([{ pasted: "a page" }, { typed: "my list" }, { typed: "What do you think?" }]);
     expect(partsOf([], "  \n ")).toEqual([]);
+    expect(partsOf([{ text: "beds.png", own: false, picture: "iVBOR" }], "")).toEqual([{ picture: "iVBOR" }]);
+    expect(tooLong([{ picture: "a".repeat(20_001) }])).toBeNull();
     expect(partsOf([{ text: "a page", own: false }], "")).toEqual([{ pasted: "a page" }]);
   });
 

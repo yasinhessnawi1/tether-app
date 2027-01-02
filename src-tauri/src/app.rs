@@ -1360,6 +1360,8 @@ pub fn run() {
             persona::commands::persona_resize,
             persona::commands::persona_ack,
             persona::commands::persona_say,
+            persona::commands::persona_picture,
+            persona::commands::persona_file,
             persona::commands::persona_unsay,
             persona::commands::persona_send,
             persona::commands::persona_stop,

@@ -2223,6 +2223,28 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     const plain = first().cloneNode(true) as HTMLElement;
     plain.querySelectorAll("pre").forEach((p) => p.remove());
     if (/[*`|[\]#]/.test(plain.textContent ?? "")) throw new Error("it shows marks: " + gist(plain.textContent ?? "", 40));
+    // The picture that was shown to it stands in the message. One that is pasted now waits above the field, and can be taken out.
+    const there = () => shown(".psn-picture img")[0] as HTMLImageElement | undefined;
+    await must(() => there()?.naturalWidth === 332, () => "the picture of the first message is not there; " + gist(talkText()));
+    there()!.scrollIntoView({ block: "center" });
+    const canvas = document.createElement("canvas");
+    [canvas.width, canvas.height] = [2400, 1200];
+    const pen = canvas.getContext("2d")!;
+    for (const [i, colour] of ["#2f6f4f", "#d9a441", "#b5523b"].entries()) ((pen.fillStyle = colour), pen.fillRect(i * 800, 0, 800, 1200));
+    const shot = await new Promise<Blob>((done) => canvas.toBlob((b) => done(b!), "image/png"));
+    const pasted = new DataTransfer();
+    pasted.items.add(new File([shot], "three-beds.png", { type: "image/png" }));
+    one(".psn-write").dispatchEvent(new ClipboardEvent("paste", { clipboardData: pasted, bubbles: true, cancelable: true }));
+    const thumb = () => shown(".psn-thumb")[0] as HTMLImageElement | undefined;
+    await must(() => thumb()?.naturalWidth === 1568 && /three-beds\.png/.test(talkText()), () => `the pasted picture is ${thumb()?.naturalWidth ?? "not there"}; ` + gist(talkText()));
+    if (env.pictures) {
+      await picture("dark-persona-picture");
+      await wants("Light");
+      await picture("light-persona-picture");
+      await wants("Dark");
+    }
+    await press("Remove", ".psn-block");
+    await must(() => !thumb(), "the pasted picture stays after Remove");
     // While one grows, what stands there stays the same: a click never meets another button.
     const { fill } = await import("./persona/words");
     const grows = document.createElement("div");

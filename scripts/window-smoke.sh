@@ -94,7 +94,7 @@ note beds project "The beds lie north and south" "Drawn from one table. See [[co
 printf -- '- [Colours](colours.md)\n- [Beds](beds.md)\n' > "$notes/MEMORY.md"
 # What somebody and the persona said before, with one note. Nobody is set up there yet.
 python3 - "$home" "$studio" "$garden" <<'END'
-import hashlib, json, os, re, sys, time
+import hashlib, json, os, re, struct, sys, time, zlib
 home, account, garden = sys.argv[1:]
 place = home + "/Library/Application Support/tether/persona"
 session, now = "bbbbbbbb-0000-4000-8000-000000000001", int(time.time() * 1000)
@@ -130,9 +130,16 @@ said = [("The beds lie north and south. What comes next?", marks),
         ("The code of the greenhouse is 4711.", "I will remember the code."),
         ("That was too long for me. Use small words.", "I will. The legend is next.")]
 lines = [{"w": "a", "t": "talk", "at": now - 1200000, "session": session, "account": account, "instructions": "x", "open": []}]
+# With the first message came a picture: twelve beds on a lawn.
+shown = "0a1b2c3d4e5f60718293a4b5.png"
+bed = lambda x, y: x % 80 > 12 and y % 66 > 12
+dots = b"".join(b"\0" + b"".join(bytes((122, 84, 48) if bed(x, y) else (96, 150, 84)) for x in range(332)) for y in range(210))
+chunk = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+os.makedirs(place + "/pictures")
+open(place + "/pictures/" + shown, "wb").write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 332, 210, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(dots)) + chunk(b"IEND", b""))
 for n, (typed, answer) in enumerate(said, 1):
     at = now - 1200000 + n * 60000
-    lines += [{"w": "a", "t": "turn", "n": n, "at": at, "speaker": "owner", "parts": [{"typed": typed}]},
+    lines += [{"w": "a", "t": "turn", "n": n, "at": at, "speaker": "owner", "parts": [{"typed": typed}] + [{"picture": shown}] * (n == 1)},
               {"w": "a", "t": "sent", "n": n, "at": at + 1000, "session": session, "speaker": "owner"},
               {"w": "a", "t": "answer", "n": n, "at": at + 9000, "text": answer, **({"names": names} if answer == marks else {}), "end": "answered"}]
 with open(place + "/talks/varde.jsonl", "w") as f:

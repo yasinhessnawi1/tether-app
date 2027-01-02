@@ -12,7 +12,8 @@ use super::list::{self, Close, Do, Named, Note, Ours};
 use super::overview::{self, Refs, Sources, Target};
 use super::projects::{self, Known, Sight};
 use super::said::{self, Reported};
-use super::{lock, Id, Personas, ProjectId};
+use super::speak::sees;
+use super::{lock, pictures, tools, Id, Personas, ProjectId};
 use crate::desk::HERE;
 use crate::{ask, sessions, shelf, util};
 
@@ -92,6 +93,13 @@ impl Personas {
 
     fn tool_read(&self, id: &Id, dir: &Path, refs: &Mutex<Refs>, a: ReadArgs) -> Result<Value, String> {
         let (known, open) = self.open(id, dir)?;
+        if a.what == "picture" {
+            // Only of its own talk, none of a message that was forgotten, and none where it may not see the words either.
+            let sight = Sight { known: &known, open: &open, one: false };
+            let (name, at) = self.kept(id, dir, |k| pictures::find(k.talk.theirs().filter(|t| sees(id, t, sight)), &a.id))?.ok_or("This picture is not there. Its short name stands in the message: i- and eight signs.")?;
+            let (shows, kind) = pictures::show(dir, &name)?;
+            return Ok(json!({ "ok": true, "id": a.id, "from": format!("the owner showed it on {}", said::clock(at)), tools::PICTURE: { "data": shows, "mimeType": kind } }));
+        }
         let (to, project) = {
             let refs = lock(refs);
             let (to, project) = refs.within(&a.id, &open)?;
@@ -126,7 +134,7 @@ impl Personas {
                 (format!("{file} in {named}"), at.map_or(0, |d| d.as_millis() as u64), String::from_utf8_lossy(&text).into_owned())
             }
             ("answer" | "question" | "note", _) => return Err(format!("{} is something else. An answer is read of s-, a question of q-, a note of d-.", a.id)),
-            _ => return Err("What can be read is an answer, a question or a note.".into()),
+            _ => return Err("What can be read is an answer, a question, a note or a picture.".into()),
         };
         let (text, more) = part(&said::without_keys(&said::lines(&text)), a.part.unwrap_or(1))?;
         let at = if at == 0 { "not known".into() } else { said::clock(at) };

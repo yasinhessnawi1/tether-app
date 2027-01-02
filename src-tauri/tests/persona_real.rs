@@ -196,6 +196,16 @@ fn it_listens_answers_and_goes_on() {
     let all = one.turns();
     assert!(all.len() == 4 + more.len() + pasted.len() && all.iter().all(|t| t["speaker"] == "owner"), "{all:#?}");
 
+    // A picture reaches Claude as one, through its own tool. Forgotten, it lies nowhere any more.
+    const DOT: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+    let t = one.answered_to(vec![Part::Typed("Please look at the picture".into()), Part::Picture(DOT.into())]);
+    println!("       what Claude saw: {}", t["answer"]["text"]);
+    assert!(t["answer"]["text"].as_str().unwrap_or_default().starts_with("I see image/"), "{t}");
+    let name = t["parts"][1]["picture"].as_str().unwrap().to_string();
+    assert_eq!(one.all.picture(&Id::Varde, &one.dir, &name).as_deref(), Ok(DOT));
+    one.all.forget(&Id::Varde, &one.dir, t["n"].as_u64().unwrap(), t["at"].as_u64().unwrap(), &one.accounts).unwrap();
+    assert!(one.all.picture(&Id::Varde, &one.dir, &name).is_err() && !one.dir.join("pictures").join(&name).exists());
+
     // It notes a wish, and has it before it in the next message. Forgotten, and in a new talk, it has not.
     let noted = one.answered("Use small words. Please note it down.");
     assert_eq!(noted["end"]["end"], "answered", "{noted}");

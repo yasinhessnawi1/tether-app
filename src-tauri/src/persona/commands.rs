@@ -198,6 +198,21 @@ pub async fn persona_say(webview: Webview, personas: State<'_, Personas>, id: Id
     off(move || personas.say(&id, &super::dir(), parts, about, here)).await
 }
 
+/// What a picture in its talk shows, as base64.
+#[tauri::command]
+pub async fn persona_picture(webview: Webview, personas: State<'_, Personas>, id: Id, name: String) -> Result<String, String> {
+    own(&webview)?;
+    let personas = personas.inner().clone();
+    off(move || personas.picture(&id, &super::dir(), &name)).await
+}
+
+/// A file that the person drops on its page or chooses there.
+#[tauri::command]
+pub async fn persona_file(webview: Webview, path: String) -> Result<super::pictures::Given, String> {
+    own(&webview)?;
+    off(move || super::pictures::give(std::path::Path::new(&path))).await
+}
+
 /// Takes back a message that has not gone out.
 #[tauri::command]
 pub async fn persona_unsay(webview: Webview, personas: State<'_, Personas>, id: Id, n: u64) -> Result<(), String> {

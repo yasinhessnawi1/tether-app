@@ -57,11 +57,13 @@ const LOST: &str = "Claude could not take up the last conversation, so this is a
 pub enum Part {
     Typed(String),
     Pasted(String),
+    /// By its name in `pictures.rs`. From the page it comes as what it shows.
+    Picture(String),
 }
 
 impl Part {
     pub fn text(&self) -> &str {
-        let (Part::Typed(t) | Part::Pasted(t)) = self;
+        let (Part::Typed(t) | Part::Pasted(t) | Part::Picture(t)) = self;
         t
     }
 }
@@ -338,6 +340,7 @@ pub fn wrap(turn: u64, parts: &[Part], sign: impl Fn() -> String) -> String {
     for p in parts {
         match p {
             Part::Typed(t) => out.push(t.clone()),
+            Part::Picture(name) => out.push(format!("[a picture that the owner shows you, {}]", super::pictures::called(name))),
             Part::Pasted(t) => {
                 pasted += 1;
                 let mut end = sign();
@@ -560,6 +563,7 @@ impl Talk {
             .map(|p| match p {
                 Part::Typed(t) => Part::Typed(tidy(&t)),
                 Part::Pasted(t) => Part::Pasted(tidy(&t)),
+                Part::Picture(n) => Part::Picture(n),
             })
             .filter(|p| !p.text().trim().is_empty())
             .collect();

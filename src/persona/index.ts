@@ -367,7 +367,7 @@ function mountOne(ctx: AppCtx, tabs: ClaudeTabs, id: string, around: Around, sho
     const talks = s.setUp && !settings;
     const first = talks && !talk;
     if (first) {
-      talk = mountTalk({ id, open: (ref) => void open(ref), wake, on: () => turn(true), changed: heard, undo: (n) => void undo(n), failed: (e) => say(errText(e)), went: () => say("") });
+      talk = mountTalk({ id, open: (ref) => void open(ref), wake, on: () => turn(true), changed: heard, undo: (n) => void undo(n), failed: (e) => say(errText(e)), went: () => say(""), files: () => ctx.pickFiles({ title: "Show pictures or text files" }) });
       main.prepend(talk.el);
       void words().then((w) => {
         fromNotes = w.noted;
