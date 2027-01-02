@@ -32,6 +32,7 @@ const DIALOGS: Record<string, [count: number, where: string]> = {
   "move/index.ts": [1, "- something done to one session"],
   "sessions/index.ts": [1, "- the name of one session"],
   "sessions/dialogs.ts": [1, "- a new session"],
+  "notes/dialog.ts": [1, "- the notes of one project, in its menu"],
   "idea/index.ts": [2, "- a new idea, and its folder"],
   "agents/rooms.ts": [1, "- one room of the agents"],
   "prs/index.ts": [1, "- one pull request"],

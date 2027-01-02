@@ -31,6 +31,19 @@ describe("Claude's lines around its prompt", () => {
     expect(of(SAID, recap, NOTE, BOX)).toMatchObject({ above: NOTE.slice(0, 2), digits: [1, 2, 0] });
     expect(of(SAID, ["", "※ Something else", ""], BOX)?.above).toEqual(["※ Something else"]);
   });
+  // bench/trials/33-workflow.mjs
+  it("are not a workflow that runs, alone or beside agents", () => {
+    const FLOW = "  ◯ two-looks  ▰▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱  1/4 · 30s · ↓ 303 tokens";
+    const AGENT = "  ◯ general-purpose  Agent 0                 3s · ↓ 120 tokens";
+    for (const [hint, ...list] of [
+      ["  ⏸ manual mode on · ? for shortcuts · ← for agents", FLOW],
+      ["  ⏸ manual mode on · ? for shortcuts · ← for agents", FLOW, FLOW],
+      ["  enter to view · x to stop", "❯" + FLOW.slice(1)],
+      ["  ⏸ manual mode on · ? for shortcuts · ← for agents · ↓ to ma…", "  ● main", AGENT, "  ◯ two-looks        ▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱▱  3s · ↓ 202 tokens"],
+    ]) expect(of(SAID, BOX, ["  my own line", hint, ...list])?.below, hint).toEqual(["  my own line"]);
+    // A line of the person's own that only looks a little like it stays.
+    expect(of(SAID, BOX, ["  ● build  ▰▰▱"])?.below).toEqual(["  ● build  ▰▰▱"]);
+  });
   it("are not the list of agents, whichever of them is chosen", () => {
     const AGENTS = ["  ◯ general-purpose  Agent 0      2s · ↓ 120 tokens", "  ◯ general-purpose  Agent 1      1s · ↓ 120 tokens", "  ↓ 4 more"];
     for (const [hint, ...list] of [

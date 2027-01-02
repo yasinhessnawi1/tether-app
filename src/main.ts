@@ -65,6 +65,7 @@ import { sizePage } from "./remote/pages";
 import { atPrompt, besideOf, type Doing } from "./ui/signs";
 import { noUnseen } from "./ui/unseen";
 import { ROOM, keyOf } from "./waits/pure";
+import { newsOf, type NotesShare } from "./notes/pure";
 import { PERSON, answered, as, asNow, byMenu, watchHands, who } from "./ui/who";
 
 // The viewer stack (editor, Markdown, highlighter) is half of the bundle and unused until a file is opened.
@@ -1315,6 +1316,13 @@ function start(): void {
       told = all.at(-1)?.at ?? told ?? 0;
     }).catch((e: unknown) => void log("error", "changes of the settings: " + errText(e)));
   void tellChanges();
+  let notes: NotesShare[] | null = null;
+  const tellNotes = async () => {
+    const now = await api.notesAbout();
+    for (const text of newsOf(notes, now)) ctx.toast(text);
+    notes = now;
+  };
+  void listen("tether://notes", () => void tellNotes().catch((e: unknown) => log("error", "notes: " + errText(e))));
   void listen("tether://own", tellChanges).catch((e: unknown) => void log("error", "listen settings: " + errText(e)));
   onOwn(() => {
     // Chosen in a terminal, or on another computer.

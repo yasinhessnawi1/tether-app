@@ -17,6 +17,7 @@ import { offer } from "./source/pure";
 import { type Check, type SmokeHandles, Skip, sleep, until } from "./smoke";
 import { checkNotch } from "./smoke-notch";
 import { type Box, gist, leftOf, type LookPart } from "./smoke-rules";
+import type { NotesShare } from "./notes/pure";
 import type { Row } from "./talk/pure";
 import { CAREFUL_MS } from "./terminal/gate";
 import { as } from "./ui/who";
@@ -311,7 +312,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
 
   await check("one entry for each project", async () => {
     // A second computer, made up: the same repository in another folder there, one that is only called the same, and one of its own.
-    const real = { machines: api.listMachines, sessions: api.listSessions, profiles: api.listProfiles, notes: api.sessionScanNotes };
+    const real = { machines: api.listMachines, sessions: api.listSessions, profiles: api.listProfiles, notes: api.sessionScanNotes, about: api.notesAbout, set: api.notesSet, carried: api.notesCarried, own: api.ownAbout };
     const far = "peer:made-up";
     const back = one(".ses-toggle .ses-on").textContent!;
     const mine = (await real.sessions("local")).find((s) => /garden-map/.test(s.cwd))!;
@@ -340,8 +341,30 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await click(shown(".ses-project").find((e) => /Shed PC/.test(e.textContent ?? ""))!, "right");
       await click(one(".ses-menu-item", "Separate shed again"));
       await must(() => one2().length === 2, () => "after Separate there is " + heads().join("; "));
+      // Its notes on both: switched on here, then as it stands with something to decide.
+      let asked: unknown = null;
+      let on: NotesShare[] = [];
+      api.ownAbout = async () => ({ ...(await real.own()), machines: [{ machine: far, name: "Shed PC", state: "together", why: "", at: 0 }] });
+      api.notesCarried = async () => "no";
+      api.notesAbout = async () => on;
+      api.notesSet = async (key, name, members) => {
+        asked = { key, name, members };
+        const device = { machine: far, name: "Shed PC", folder: members[far], can: true, met: { state: "coming" as const, why: "", at: Date.now(), left: 3, leftBytes: 2_400_000 } };
+        on = [{ id: "a", name, folder: members.local, notes: 41, bytes: 3_100_000, devices: [device], gone: ["specs/beds.md", "specs/pond.md", "STATE.md"], stay: [".env"], both: ["STATE (also changed on Shed PC, 2027-01-02, 1f3a).md"], stuck: [], wrong: "" }];
+      };
+      await click(shown(".ses-project").find((e) => /^(garden-map|plants)/.test(e.querySelector(".ses-head-label")?.textContent ?? ""))!, "right");
+      await click(one(".ses-menu-item", "Notes on all devices"));
+      await must(() => shown(".nts-device").length === 2 && !(one(".nts .ses-primary", "Switch on") as HTMLButtonElement).disabled, "the notes cannot be switched on");
+      if (env.pictures) await picture("dark-notes-off");
+      await click(one(".nts .ses-primary", "Switch on"));
+      await must(() => shown(".nts-ask").length === 1 && /3 files on the way here, 2.4 MB/.test(one(".nts").textContent ?? ""), () => "after Switch on it says " + gist(one(".nts").textContent ?? ""));
+      if (!/github.com\/somebody\/garden-map/.test(JSON.stringify(asked)) || !/"local":/.test(JSON.stringify(asked))) throw new Error("it was switched on for " + JSON.stringify(asked));
+      if (one(".ses-modal").dataset.agent !== "never") throw new Error("a session may press in it");
+      if (env.pictures) await picture("dark-notes-on");
+      await key(KEY.escape);
+      await must(() => !shown(".nts").length, "the notes stay open");
     } finally {
-      Object.assign(api, { listMachines: real.machines, listSessions: real.sessions, listProfiles: real.profiles, sessionScanNotes: real.notes });
+      Object.assign(api, { listMachines: real.machines, listSessions: real.sessions, listProfiles: real.profiles, sessionScanNotes: real.notes, notesAbout: real.about, notesSet: real.set, notesCarried: real.carried, ownAbout: real.own });
       one(".ses-toggle button", back).click();
       wake();
       await must(() => !shown(".ses-row").some((e) => /Water the map/.test(e.textContent ?? "")), "the made-up computer stays", 40000);

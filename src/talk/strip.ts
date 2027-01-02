@@ -29,8 +29,11 @@ const SAID = /^\s?[●❯⏺∷✻✽✶✳✢·*∗⎿╭╰│▐▝▘█▛�
 const TIP = /^\s*⎿\s+Tip:/;
 /** What happened while the person was away. The page has it among what was said. */
 const RECAP = /^\s?※ recap:/;
-/** The first line of the list of agents, which the page has under its own box: the main conversation, chosen or not. */
-const LIST = /^\s*(?:[❯>]\s+)?[●◯○⏺]\s+main\b/;
+/**
+ * The first line of the list of agents, which the page has under its own box: the main conversation, chosen or not.
+ * Workflows without an agent beside them have no such line: theirs are known by how far they are.
+ */
+const LIST = /^\s*(?:[❯>]\s+)?[●◯○⏺]\s+(?:main\b|\S.*\s[▰▱]{5,}\s)/;
 
 /** A line that is nothing but choices, such as "1: Look   0: Dismiss". */
 export function choicesOf(s: string): Choice[] {

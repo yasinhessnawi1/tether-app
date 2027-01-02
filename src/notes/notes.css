@@ -1,0 +1,10 @@
+.nts { display: flex; flex-direction: column; gap: 0.8rem; }
+.nts h4 { margin: 0.4rem 0 -0.4rem; font-size: 1.2rem; font-weight: 600; }
+.nts-device { display: grid; grid-template-columns: auto 1fr; gap: 0 0.8rem; align-items: start; padding: 0.3rem 0; overflow-wrap: anywhere; }
+.nts-device > .ses-hint { grid-column: 2; }
+.nts-ask { display: flex; flex-direction: column; gap: 0.8rem; padding: 1rem; border: 1px solid var(--border); border-radius: 6px; }
+.nts-ask div:last-child { display: flex; gap: 0.6rem; }
+.nts details { overflow-wrap: anywhere; }
+.nts summary { cursor: pointer; }
+.nts-all { max-height: 16rem; overflow: auto; padding: 0.2rem 0 0.4rem; color: var(--fg-faint); font-size: 1.2rem; user-select: text; -webkit-user-select: text; }
+.nts-off { margin-right: auto; }

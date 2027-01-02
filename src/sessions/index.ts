@@ -7,6 +7,7 @@ import { h, relTime, basename, shortPath } from "../dom";
 import { openModal, errText } from "./modal";
 import { drop, icon, iconText, sign, type Icon, type Sign } from "../ui/icons";
 import { join, projectGroups, readByHand, setApart, unjoin, type ByHand, type ProjectGroup } from "./projects";
+import { openNotesDialog } from "../notes/dialog";
 import { openMenu, type MenuFacts, type MenuItem, type MenuLine } from "../ui/menu";
 import { sessionSays, wordOf } from "../ui/signs";
 import { askedIdeas, newButton, openIdea } from "../idea";
@@ -923,6 +924,7 @@ export function mountSessionsPanel(el: HTMLElement, ctx: AppCtx, showQuestion: (
       })),
       { label: "Open folder in Files", separatorBefore: true, action: () => first && ctx.setWorkspace({ machine: first.machine, root: first.folder }), disabled: !first },
       { label: "Terminal in folder", action: () => first && ctx.openShell(first.machine, first.folder), disabled: !first },
+      { label: "Notes on all devices...", separatorBefore: true, disabled: g.key === "h:" || g.key === "-:" || machines.length < 2, action: () => openNotesDialog(ctx, g, deviceName) },
       {
         label: "Join with another project...",
         separatorBefore: true,

@@ -380,6 +380,14 @@ fn what_this_device_knew_can_be_lost() {
 }
 
 #[test]
+fn the_same_history_with_something_else_in_it_is_both() {
+    let v = |hash: &str, at| Ver { hash: hash.into(), size: 1, at, by: "x".into(), seen: [("a".to_string(), 5)].into() };
+    assert_eq!(plan(Some(&v("aa", 1)), &v("aa", 1), "b"), Plan::Nothing);
+    assert_eq!(plan(Some(&v("aa", 2)), &v("bb", 1), "b"), Plan::Nothing, "the other side puts its own aside");
+    assert_eq!(plan(Some(&v("bb", 1)), &v("aa", 2), "b"), Plan::Both(v("aa", 2)));
+}
+
+#[test]
 fn notes_in_the_repository_of_the_project_are_left_to_it() {
     let a = pc("Mac");
     let git = |dir: &Path, args: &[&str]| assert!(crate::parcel::git(dir).args(args).output().unwrap().status.success());

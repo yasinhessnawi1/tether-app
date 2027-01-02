@@ -1,4 +1,5 @@
 // CONTRACT FILE -- the only place the frontend talks to the Rust backend.
+import type { NotesCarried, NotesShare } from "./notes/pure";
 import type { BackAct } from "./talk/back";
 import type { Ask } from "./notch/pure";
 import type { Pr } from "./prs/pure";
@@ -599,6 +600,13 @@ export const api = {
   /** The person's yes or no to the same settings on their computers, for this one. */
   ownShare: (on: boolean) => invoke<void>("own_share", { on }),
   ownAbout: () => invoke<OwnAbout>("own_about"),
+  /** The projects whose notes are the same on several devices, and how that stands. */
+  notesAbout: () => invoke<NotesShare[]>("notes_about"),
+  notesCarried: (folder: string) => invoke<NotesCarried>("notes_carried", { folder }),
+  /** `key`: of the project, the same on every device, or the id that it has already. `members`: machine and its folder; none switches it off. */
+  notesSet: (key: string, name: string, members: Record<string, string>) => invoke<void>("notes_set", { key, name, members }),
+  /** What vanished here all at once: delete it everywhere, or bring it back. */
+  notesDecide: (id: string, del: boolean) => invoke<void>("notes_decide", { id, delete: del }),
   /** One that the backend changes, by its words in settings/table.json. `note`: what follows from it. */
   settingsSet: (word: string, to: string) => invoke<SettingDone>("settings_set", { machine: null, word, to, sure: true }),
   /** Those of a paired device, asked now. */

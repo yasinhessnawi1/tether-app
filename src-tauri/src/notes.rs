@@ -208,7 +208,7 @@ fn joined(a: &BTreeMap<String, u64>, b: &BTreeMap<String, u64>) -> BTreeMap<Stri
 fn counted(seen: Option<&BTreeMap<String, u64>>, who: &str, now: u64) -> BTreeMap<String, u64> {
     let mut seen = seen.cloned().unwrap_or_default();
     let n = seen.entry(who.into()).or_default();
-    *n = (*n + 1).max(now / 1000);
+    *n = (*n + 1).max(now);
     seen
 }
 
@@ -226,10 +226,14 @@ fn plan(mine: Option<&Ver>, theirs: &Ver, me: &str) -> Plan {
     let Some(m) = mine else {
         return if theirs.hash.is_empty() { Plan::Same(theirs.clone()) } else { Plan::Take(theirs.clone()) };
     };
-    if has_all(&m.seen, &theirs.seen) {
+    let (before, after) = (has_all(&m.seen, &theirs.seen), has_all(&theirs.seen, &m.seen));
+    // The same history with something else in it cannot be, unless a device has lost what it knew. Then it is as if
+    // both were changed.
+    let odd = before && after && m.hash != theirs.hash;
+    if before && !odd {
         return Plan::Nothing;
     }
-    let after = has_all(&theirs.seen, &m.seen);
+    let after = after && !odd;
     if m.hash == theirs.hash {
         let newer = if after || (theirs.at, &theirs.by) > (m.at, &m.by) { theirs } else { m };
         return Plan::Same(Ver { seen: joined(&m.seen, &theirs.seen), ..newer.clone() });
@@ -497,7 +501,8 @@ impl Notes {
                 return Err("Choose at least one other device.".into());
             }
         }
-        let id = hex(Sha256::digest(key))[..24].to_string();
+        // The id itself, for one that is there already: joined by hand, the project may have another key by now.
+        let id = if self.shares()?.iter().any(|s| s.id == key) { key.into() } else { hex(Sha256::digest(key))[..24].to_string() };
         self.change(|all| {
             if let Some(folder) = members.get(&me) {
                 free(all, &id, &me, folder)?;
