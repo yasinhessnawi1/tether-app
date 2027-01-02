@@ -464,7 +464,22 @@ pub async fn remote_view_hide(app: AppHandle) -> Result<(), String> {
     for w in remote_views(&app) {
         let _ = w.hide();
     }
+    #[cfg(windows)]
+    takes_keyboard(&app);
     Ok(())
+}
+
+/// On Windows a page that is hidden keeps the keyboard, and what the person types goes nowhere. Not while another app is in front.
+#[cfg(windows)]
+fn takes_keyboard(app: &AppHandle) {
+    let Some(window) = app.get_window(MAIN) else { return };
+    // SAFETY: a plain question without arguments.
+    let front = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+    if window.hwnd().is_ok_and(|w| w.0 as usize == front as usize) {
+        if let Some(Err(e)) = app.get_webview(MAIN).map(|page| page.set_focus()) {
+            eprintln!("keyboard from the page: {e}");
+        }
+    }
 }
 
 /// The tab was closed. The account stays signed in.
