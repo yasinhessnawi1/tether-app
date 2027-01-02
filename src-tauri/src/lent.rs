@@ -400,6 +400,7 @@ pub fn open(ptys: &PtyManager, dir: &Path, place: &str, exe: &str) -> std::io::R
     lent.load(dir);
     crate::shelf::keep_stopped(ptys);
     crate::standing::watch(ptys.clone());
+    crate::written::open(ptys, dir);
     let p = ptys.clone();
     ptys.asks().on_room(move |tab, what| {
         if let Some(answer) = crate::hears::take(&p, tab, what, |t, at| lent.tells(t, at)) {
@@ -890,6 +891,14 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         open(&t.far, &dir, PLACE, "/t").unwrap();
         let ask = |what: Value| serde_json::from_str::<Value>(&crate::ask::room(&dir.join(PLACE), Some(t.tab.clone()), what).unwrap()).unwrap();
+        // What stands at the end of an answer can be answered and put away there too.
+        let asks = t.far.asks();
+        let end = crate::sessions::LastAnswer { id: "a".into(), at_ms: 1, text: "Green. Shall I merge it?".into() };
+        let id = asks.put_written("pty-none", "s", "/w", "Shall I merge it?", &end).unwrap();
+        let told = asks.answer(id, &crate::ask::Answer::Words { text: "yes".into() });
+        assert!(told.as_ref().is_err_and(|why| why.contains("has gone on")), "{told:?}");
+        asks.answer(id, &crate::ask::Answer::Deny).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("ask.away.json")).unwrap(), r#"["a"]"#);
         assert_eq!(ask(json!({ "op": "hello" })), json!({ "text": "", "wrong": false }));
         assert_eq!(ask(op("read", ""))["text"], OUTSIDE);
         t.lead.join(&key(M, &t.tab), "There").unwrap();

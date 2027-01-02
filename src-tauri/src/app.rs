@@ -174,8 +174,7 @@ fn show_questions(app: &AppHandle) {
     if let Ok(exe) = std::env::current_exe() {
         persona::commands::set_up(app, exe.to_string_lossy().into_owned());
     }
-    // Everywhere: on Windows a terminal says nothing of its session, only Claude's own file does.
-    standing::watch(ptys.inner().clone());
+    // Elsewhere `lent::open` has begun what follows.
     let Some(bot) = bot else { return desk.watch() };
     let h = app.clone();
     bot.on_change(move || drop(h.emit_to(MAIN_WINDOW, "tether://telegram", ())));
@@ -183,13 +182,9 @@ fn show_questions(app: &AppHandle) {
     shelf::keep_stopped(&ptys);
     ptys.shelf().open(&ptys, machines::config_dir().join(shelf::FILE));
     ptys.news().load(machines::config_dir().join(news::FILE));
+    standing::watch(ptys.inner().clone());
+    written::open(&ptys, &machines::config_dir());
     let asks = ptys.asks().clone();
-    let p = ptys.inner().clone();
-    asks.on_words(move |ask, text| written::tell(&p, ask, text));
-    let away = written::Away::open(&machines::config_dir());
-    let a = away.clone();
-    asks.on_away(move |ask| a.add(ask));
-    written::watch(ptys.inner().clone(), asks.clone(), away);
     // Not before the shelf is there: what it sent earlier would count as gone.
     bot.start();
     desk.watch();
@@ -201,18 +196,17 @@ fn show_questions(app: &AppHandle) {
         p.wants_you(tab);
         call::say(&words);
     });
-    let ready = std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| {
-        notch::start(app).map_err(|e| e.to_string())?;
-        ptys.asks().listen(&machines::config_dir(), ask::new_key()).map_err(|e| e.to_string())?;
-        Ok(exe)
-    });
-    match ready {
+    // Without the mark the questions still come beside the files and on the phone.
+    if let Err(e) = notch::start(app) {
+        eprintln!("the mark at the top of the screen: {e}");
+    }
+    match std::env::current_exe().and_then(|exe| ptys.asks().listen(&machines::config_dir(), ask::new_key()).map(|()| exe)) {
         Ok(exe) => {
             let exe = exe.to_string_lossy().into_owned();
             ptys.room_through(room::server(&exe, None));
             ptys.ask_through(exe, None);
         }
-        Err(e) => eprintln!("the mark at the top of the screen: {e}"),
+        Err(e) => eprintln!("sessions here cannot ask or use the tools of Tether: {e}"),
     }
 }
 

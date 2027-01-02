@@ -30,24 +30,32 @@ const YOUNG: u64 = 12 * 3600 * 1000;
 const MOST_AWAY: usize = 500;
 
 /// The answers whose question the person has put away. In a file: the sessions rest on while Tether
-/// starts anew, and would ask again.
+/// starts anew, and would ask again. The window and the service of one machine share it.
 #[derive(Clone)]
 pub struct Away(Arc<(PathBuf, Mutex<Vec<String>>)>);
 
 impl Away {
     pub fn open(dir: &Path) -> Away {
         let file = dir.join("ask.away.json");
-        let all = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        Away(Arc::new((file, Mutex::new(all))))
+        Away(Arc::new((file, Mutex::default())))
+    }
+
+    /// What stands in the file goes before what is known here: the other one may have added to it.
+    fn all(&self) -> std::sync::MutexGuard<'_, Vec<String>> {
+        let mut known = self.0.1.lock().unwrap_or_else(|p| p.into_inner());
+        let mut all: Vec<String> = std::fs::read(&self.0.0).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        all.extend(known.iter().filter(|a| !all.contains(a)).cloned().collect::<Vec<_>>());
+        *known = all;
+        known
     }
 
     fn has(&self, answer: &str) -> bool {
-        self.0.1.lock().unwrap_or_else(|p| p.into_inner()).iter().any(|a| a == answer)
+        self.all().iter().any(|a| a == answer)
     }
 
     pub fn add(&self, ask: &Ask) {
         let Some(answer) = ask.input["answer"].as_str() else { return };
-        let mut all = self.0.1.lock().unwrap_or_else(|p| p.into_inner());
+        let mut all = self.all();
         all.push(answer.into());
         let over = all.len().saturating_sub(MOST_AWAY);
         all.drain(..over);
@@ -108,8 +116,18 @@ impl Tab {
     }
 }
 
+/// Their questions come, and the person's words go to them. Once in each Tether.
+pub fn open(ptys: &PtyManager, dir: &Path) {
+    let p = ptys.clone();
+    ptys.asks().on_words(move |ask, text| tell(&p, ask, text));
+    let away = Away::open(dir);
+    let a = away.clone();
+    ptys.asks().on_away(move |ask| a.add(ask));
+    watch(ptys.clone(), ptys.asks().clone(), away);
+}
+
 /// Looks at the sessions in the terminals of this computer for as long as Tether runs.
-pub fn watch(ptys: PtyManager, asks: Asks, away: Away) {
+fn watch(ptys: PtyManager, asks: Asks, away: Away) {
     let _ = std::thread::Builder::new().name("written".into()).spawn(move || {
         let mut all: HashMap<String, Tab> = HashMap::new();
         loop {
@@ -240,6 +258,14 @@ mod tests {
         let away = Away::open(&dir);
         assert_eq!(Tab::default().asks(last("d", now - 5, "Shall I?"), now, &away), None);
         assert!(Tab::default().asks(last("e", now - 5, "Shall I?"), now, &away).is_some(), "another answer");
+        // The service beside the window: what the one puts away is put away for the other, and neither loses its own.
+        let put = |a: &Away, id: &str| a.add(&Ask { input: serde_json::json!({ "answer": id }), ..Ask::default() });
+        let beside = Away::open(&dir);
+        put(&away, "e");
+        put(&beside, "f");
+        for a in [&away, &beside, &Away::open(&dir)] {
+            assert!(["d", "e", "f"].iter().all(|id| a.has(id)) && !a.has("g"));
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
