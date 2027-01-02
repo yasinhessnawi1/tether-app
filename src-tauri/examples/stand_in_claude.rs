@@ -78,6 +78,7 @@ mod on_windows {
         cwd: PathBuf,
         transcript: PathBuf,
         turns: usize,
+        place: String,
     }
 
     impl Claude {
@@ -146,12 +147,12 @@ mod on_windows {
                 ("/asks", _) => {
                     let (tether, file) = rest.split_once(' ').unwrap_or((rest, ""));
                     say("\x1b]7501;state=blocked:kind=permission\x07");
-                    let said = through(tether, "--ask", &fs::read(file).unwrap_or_default(), 0);
+                    let said = through(tether, &["--ask", &self.place], &fs::read(file).unwrap_or_default(), 0);
                     say(&format!("\x1b]7501;state=idle\x07SAID:{said}\r\n"));
                 }
                 ("/tool", _) => {
                     let (tether, asked) = rest.split_once(' ').unwrap_or((rest, ""));
-                    say(&format!("TOLD:{}\r\n", through(tether, "--room", format!("{asked}\n").as_bytes(), 1)));
+                    say(&format!("TOLD:{}\r\n", through(tether, &["--room", &self.place], format!("{asked}\n").as_bytes(), 1)));
                 }
                 // Escape is written \e, and the bell \a.
                 ("/prints", _) => say(&format!("{}\r\n", rest.replace("\\e", "\x1b").replace("\\a", "\x07"))),
@@ -167,8 +168,8 @@ mod on_windows {
     }
 
     /// What Tether's own program says to this. Its input stays open for `wait` seconds.
-    fn through(tether: &str, how: &str, input: &[u8], wait: u64) -> String {
-        let Ok(mut child) = Command::new(tether).arg(how).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn() else { return format!("{tether} did not start") };
+    fn through(tether: &str, how: &[&str], input: &[u8], wait: u64) -> String {
+        let Ok(mut child) = Command::new(tether).args(how).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn() else { return format!("{tether} did not start") };
         if let Some(mut stdin) = child.stdin.take() {
             let _ = stdin.write_all(input);
             sleep(Duration::from_secs(wait));
@@ -234,7 +235,9 @@ mod on_windows {
         let project: String = cwd.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
         let transcript = account.join("projects").join(project).join(format!("{id}.jsonl"));
         let turns = fs::read_to_string(&transcript).unwrap_or_default().matches("\"uuid\":\"cccccccc").count();
-        let mut it = Claude { account, id, cwd, transcript, turns };
+        // Where Tether listens, as it stands beside "--ask" in the settings it gave.
+        let place = args.iter().find_map(|a| a.split_once("\"--ask\",\"")?.1.split_once('"')).map(|(p, _)| p.to_string()).unwrap_or_default();
+        let mut it = Claude { account, id, cwd, transcript, turns, place };
         let (mut line, mut part) = (Vec::new(), [0u8; 4096]);
         while let Ok(n @ 1..) = std::io::stdin().read(&mut part) {
             for &b in &part[..n] {

@@ -643,7 +643,8 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await key(KEY.l, "command");
     await at(0, "Cmd+L");
     // Two quick ones are two.
-    await hand(`key ${KEY.l} command`, `key ${KEY.l} command`);
+    const twice = "key " + KEY.l + " " + held(KEY.l, ["command"]).join();
+    await hand(twice, twice);
     await at(0, "Cmd+L twice");
 
     await key(KEY.t, "command");
