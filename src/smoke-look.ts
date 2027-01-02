@@ -19,6 +19,7 @@ import { offer } from "./source/pure";
 import { type Check, type SmokeHandles, Skip, sleep, until } from "./smoke";
 import { checkNotch } from "./smoke-notch";
 import { type Box, gist, leftOf, type LookPart } from "./smoke-rules";
+import { learnNames } from "./names";
 import type { NotesShare } from "./notes/pure";
 import type { Row } from "./talk/pure";
 import { CAREFUL_MS } from "./terminal/gate";
@@ -325,6 +326,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     const repo = "github.com/somebody/garden-map";
     const heads = () => shown(".ses-project").map((e) => (e.querySelector(".ses-head-label")?.textContent ?? "") + ": " + (e.querySelector(".ses-head-sub")?.textContent ?? ""));
     const wake = () => window.dispatchEvent(new Event("focus"));
+    learnNames([{ id: far, label: "Shed PC" }]);
     api.listMachines = async () => [...(await real.machines()).filter((m) => m.kind === "local"), { id: far, label: "Shed PC", kind: "peer" }];
     api.listSessions = async (m) => (m === far ? [there("1", "Water the map", "C:\\src\\plants", { repo }), there("2", "Copy the map", "D:\\garden-map", {}), there("3", "Mend the shed", "C:\\src\\shed", {})] : (await real.sessions(m)).map((s) => (/garden-map/.test(s.cwd) ? { ...s, repo } : s)));
     api.listProfiles = async (m) => (m === far ? [] : real.profiles(m));
@@ -3694,6 +3696,17 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
           await key(KEY.escape);
           await key(KEY.escape);
           await must(() => !shown(".tk-side").length && document.activeElement === field(), "Escape did not lead back to the box");
+          // Pages that it only listens to are one line, which opens.
+          const pages = Array.from({ length: 13 }, (_, i) => ({ id: "p" + i, what: "watcher", name: `live updates for artifact https://claude.ai/artifact/Bed${i}-00000000-0000-4000-8000-00000000000${i % 10}`, at: 0, runs: true, how: "", inside: false, reads: false }));
+          lists.work = { can: true, items: [...work.slice(0, 1), ...pages] };
+          await must(() => runs().length === 3 && /^Live artifacts13/.test(runs()[2]), () => "with many pages there stand " + runs().join(" | "), 9000);
+          await both("runs-live");
+          await click(shown(".tk-run-fold")[0]);
+          await must(() => shown(".tk-run-live .tk-run").length > 3 && /^Bed0-/.test(shown(".tk-run-live .tk-run")[0].textContent ?? ""), () => "opened it shows " + runs().join(" | "));
+          await both("runs-live-open");
+          await click(shown(".tk-run-fold")[0]);
+          await must(() => runs().length === 3, "it does not close");
+          await click(field());
           if (gone !== "stop b1, stop m1, tell a1 Look at bed 9") throw new Error("it did " + gone);
         } finally {
           api.talkTask = realTask;

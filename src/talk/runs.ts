@@ -17,6 +17,18 @@ export function shownOf<T extends { id: string }>(all: readonly T[], lines: numb
   return is && !shown.includes(is) ? [...shown.slice(0, -1), is] : shown;
 }
 
+/** What Claude calls a page that it only listens to. */
+const LIVE = /^live updates for artifact\s+/i;
+
+/** Pages that a session listens to do nothing by themselves, and there can be many: from two on they are one line. */
+export function apart<T extends { name: string }>(all: readonly T[]): { work: T[]; live: T[] } {
+  const live = all.filter((t) => LIVE.test(t.name));
+  return live.length < 2 ? { work: [...all], live: [] } : { work: all.filter((t) => !LIVE.test(t.name)), live };
+}
+
+/** What tells them from each other: the end of the address. */
+export const liveName = (name: string): string => name.replace(LIVE, "").replace(/^https?:\/\/[^/]+\/(?:\S*\/)?(?=[^/\s])/, "").trim() || name;
+
 export interface RunsHands {
   pty: string;
   /** The page is in front, and somebody can see it. */
@@ -40,6 +52,8 @@ export class Runs {
   private round = 0;
   private was = "";
   private facts: Facts | null = null;
+  /** The pages it listens to are open to read. */
+  private unfolded = false;
 
   constructor(private readonly hands: RunsHands) {
     this.el.addEventListener("keydown", (e) => {
@@ -119,24 +133,38 @@ export class Runs {
     const now = Date.now();
     const open = this.hands.current();
     const scale = Number(getComputedStyle(this.el).getPropertyValue("--text-scale")) || 1;
-    const shown = shownOf(this.all, Math.floor(this.hands.room() / (20 * scale + 4)), open);
-    const more = this.all.length - shown.length;
+    const { work, live } = apart(this.all);
+    const shown = shownOf(work, Math.floor(this.hands.room() / (20 * scale + 4)) - (live.length ? 1 : 0), open);
+    const more = work.length - shown.length;
+    const unfolded = this.unfolded || live.some((t) => t.id === open);
     const works = this.facts?.state === "answers";
     const rows = shown.map((t) => ({ t, far: farOf(t), says: [t.waits && "waits", ranFor(t.at, now), t.tokens && tokensOf(t.tokens)].filter(Boolean).join(" · ") }));
-    const as = JSON.stringify([rows, more, open, works]);
+    const as = JSON.stringify([rows, more, open, works, unfolded, live.map((t) => [t.id, t.name])]);
     if (as === this.drawn) return;
     this.drawn = as;
     const had = this.el.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.id : undefined;
     const was = this.el.childElementCount;
-    this.el.hidden = !shown.length;
+    const top = this.el.querySelector(".tk-run-live")?.scrollTop ?? 0;
+    this.el.hidden = !this.all.length;
     this.el.replaceChildren(
-      ...(shown.length ? [this.row("", null, "This conversation", works ? "works" : "", "", open === null, works)] : []),
+      ...(this.all.length ? [this.row("", null, "This conversation", works ? "works" : "", "", open === null, works)] : []),
       ...rows.map(({ t, far, says }) => this.row(t.id, t.id, t.name, t.does, [far, says].filter(Boolean).join(" · "), open === t.id, !t.waits)),
       ...(more > 0 ? [this.row("more", "", `${more} more`, "", "", false, false)] : []),
+      ...(live.length ? [this.fold(live.length, unfolded)] : []),
+      ...(live.length && unfolded ? [h("div", { class: "tk-run-live", role: "group", "aria-label": "Live artifacts" }, live.map((t) => this.row(t.id, t.id, liveName(t.name), "", "", open === t.id, true)))] : []),
     );
+    const list = this.el.querySelector(".tk-run-live");
+    if (list) list.scrollTop = top;
     if (had !== undefined) (this.rows().find((b) => b.dataset.id === had) ?? this.rows()[0] ?? null)?.focus();
     if (had !== undefined && this.el.hidden) this.hands.focus();
     if (was !== this.el.childElementCount) this.hands.moved();
+  }
+
+  private fold(n: number, unfolded: boolean): HTMLElement {
+    const b = this.row("live:", null, "Live artifacts", String(n), "", false, true);
+    b.classList.add("tk-run-fold");
+    b.setAttribute("aria-expanded", String(unfolded));
+    return b;
   }
 
   private row(id: string, to: string | null, name: string, does: string, says: string, open: boolean, on: boolean): HTMLElement {
@@ -149,7 +177,12 @@ export class Runs {
       h("small", null, says),
     );
     b.dataset.id = id;
-    b.addEventListener("click", (e) => e.isTrusted && this.hands.open(to));
+    b.addEventListener("click", (e) => {
+      if (!e.isTrusted) return;
+      if (id !== "live:") return this.hands.open(to);
+      this.unfolded = b.getAttribute("aria-expanded") !== "true";
+      this.draw();
+    });
     return b;
   }
 }
