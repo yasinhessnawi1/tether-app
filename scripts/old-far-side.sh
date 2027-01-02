@@ -1,13 +1,42 @@
 #!/bin/sh
 # This Tether against a released one, over a real relay. The released one runs in a network of
 # its own that lets no UDP out, so nothing can be direct, and has 700 made-up sessions.
-# For CI only: it needs sudo and changes the firewall. Usage: old-far-side.sh <released tether>
+# For CI only: it needs sudo and changes the firewall. Usage: old-far-side.sh <address of a released tether>
+#
+# Where the download or every relay is out of reach, nothing is tested: it says so as a warning of
+# the run and ends well. Once both were reached, whatever fails is a fault.
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d /tmp/tether-far.XXXXXX)
 chmod 755 "$work"
 mkdir -p "$work/h/bin"
-cp "$1" "$work/h/bin/tether" && chmod 755 "$work/h/bin/tether"
+
+not_done() {
+  echo "::warning title=NOT TESTED: a released Tether over a real relay::$1 cannot be reached ($2). This check was NOT done, and says nothing about this version."
+  [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "**NOT TESTED: a released Tether over a real relay.** $1 cannot be reached ($2)." >> "$GITHUB_STEP_SUMMARY"
+  rm -rf "$work"
+  exit 0
+}
+# What a server answers, as a number. 000: nothing, or not to its end.
+answer() { curl -sSL --connect-timeout 10 --max-time "$1" -o "$2" -w '%{http_code}' "$3" 2>"$work/why" || echo 000; }
+
+got=$(answer 120 "$work/h/bin/tether" "$1")
+case "$got" in
+  200) ;;
+  # It broke off, or the server has trouble of its own.
+  *000|429|5??) not_done "The download of the released Tether" "$(tail -1 "$work/why" | grep . || echo "answer $got")" ;;
+  *) echo "FAIL: the download of the released Tether answers $got: is the address right?" >&2; exit 1 ;;
+esac
+chmod 755 "$work/h/bin/tether"
+# Where two machines find each other, and the relays. One relay is enough.
+got=$(answer 15 /dev/null "${TETHER_TEST_LOOKUP:-https://dns.iroh.link/}")
+case "$got" in *000|5??) not_done "The server where machines find each other" "$(tail -1 "$work/why" | grep . || echo "answer $got")" ;; esac
+relay=
+for r in ${TETHER_TEST_RELAYS:-use1-1 usw1-1 euc1-1 aps1-1}; do
+  [ "$(answer 10 /dev/null "https://$r.relay.n0.iroh.link/ping")" != 200 ] || { relay=$r; break; }
+done
+[ -n "$relay" ] || not_done "The relay" "none of them answers"
+[ -z "${TETHER_TEST_REACH:-}" ] || { echo "both can be reached"; rm -rf "$work"; exit 0; }
 cat > "$work/old" <<EOF
 #!/bin/sh
 exec sudo ip netns exec far sudo -u $(id -un) env -i HOME=$work/h SHELL=/bin/sh PATH=/usr/bin:/bin $work/h/bin/tether "\$@"
