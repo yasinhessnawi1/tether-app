@@ -2364,6 +2364,13 @@ impl PtyManager {
         l.turn()
     }
 
+    /// When its session came to rest last. It stays while it works again.
+    pub(crate) fn rested(&self, id: &str) -> Option<Instant> {
+        let line = lock(&self.inner.entries).get(id).map(|e| Arc::clone(&e.line))?;
+        let l = lock(&line);
+        l.rested
+    }
+
     /// The code it ended with. None: it runs, or a signal ended it.
     pub(crate) fn ended_with(&self, id: &str) -> Option<i32> {
         let line = lock(&self.inner.entries).get(id).map(|e| Arc::clone(&e.line))?;
