@@ -7,6 +7,8 @@ export function h<K extends keyof HTMLElementTagNameMap>(
   ...children: Child[]
 ): HTMLElementTagNameMap[K] {
   const el = document.createElement(tag);
+  // What the person types stays as they typed it. macOS would change a word on its own, even as they press Send.
+  if (tag === "input" || tag === "textarea") el.setAttribute("autocorrect", "off");
   if (props) {
     for (const [k, v] of Object.entries(props)) {
       if (v == null) continue;

@@ -5,7 +5,7 @@ import { h } from "../dom";
 import { errText, openModal } from "../sessions/modal";
 import { openAccountsDialog } from "./accounts";
 import { openCheckDialog } from "./check";
-import { codeReady } from "./pure";
+import { agree, codeReady } from "./pure";
 import { Here, HERE } from "../platform";
 
 /** Pair with another machine: type the code it shows, or show one here. */
@@ -80,14 +80,19 @@ export function openPairDialog(ctx: AppCtx, done: (machines: Machine[] | null) =
       yes.disabled = true;
       found = false;
       try {
-        const had = new Set((await api.listMachines()).map((m) => m.id));
-        const ms = await api.peerAnswer(true, both.checked);
+        const got = await agree(name, known !== null, { list: api.listMachines, answer: () => api.peerAnswer(true, both.checked), remove: api.peerRemove, open: () => modal.isOpen() });
+        if ("takenBack" in got) {
+          done(null);
+          if (got.takenBack) ctx.toast(name + " is not added.");
+          else ctx.toast([`${name} is paired: Cancel came too late.`, got.why, "Remove it under Devices if you do not want that."].filter(Boolean).join(" "), "error");
+          return;
+        }
         modal.close();
         ctx.toast(name + " is added.");
-        done(ms);
-        const added = ms.find((m) => !had.has(m.id)) ?? ms.find((m) => m.kind === "peer" && m.label === name);
-        if (added) openAccountsDialog(ctx, added);
+        done(got.all);
+        if (got.added) openAccountsDialog(ctx, got.added);
       } catch (e) {
+        if (!modal.isOpen()) return;
         start();
         fail(e);
       }

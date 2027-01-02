@@ -1,6 +1,6 @@
 {
   "name": "tether-view",
-  "version": "0.4.0",
+  "version": "0.6.0",
   "description": "Shows this session as a page in Tether, on this computer. Switch it off in Tether.",
   "author": { "name": "Tether" }
 }

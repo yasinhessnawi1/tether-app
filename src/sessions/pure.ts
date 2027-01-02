@@ -12,8 +12,18 @@ export function shq(s: string): string {
   return /^[A-Za-z0-9_\/.:@%+=,-]+$/.test(s) ? s : "'" + s.replace(/'/g, "'\\''") + "'";
 }
 
-/** The line a user can paste into a terminal to resume the session. Every part is quoted. */
-export function resumeCommand(s: { cwd: string; envConfigDir: string | null; sessionId: string }): string {
+/** One word for PowerShell, which takes each of the curly quotes for a quote too. */
+const psq = (s: string): string => "'" + s.replace(/['\u2018-\u201B]/g, "$&$&") + "'";
+
+/**
+ * The line a user can paste into a terminal to resume the session. Every part is quoted. For a session on
+ * Windows it is one for PowerShell: that has no `&&` everywhere, and what is set there stays set afterwards.
+ */
+export function resumeCommand(s: { cwd: string; configDir: string; envConfigDir: string | null; sessionId: string }): string {
+  if (/^[A-Za-z]:[\\/]/.test(s.cwd || s.configDir)) {
+    const [set, back] = s.envConfigDir ? ["$was = $env:CLAUDE_CONFIG_DIR; $env:CLAUDE_CONFIG_DIR = " + psq(s.envConfigDir) + "; ", "; $env:CLAUDE_CONFIG_DIR = $was"] : ["", ""];
+    return (s.cwd ? "Set-Location -LiteralPath " + psq(s.cwd) + " -ErrorAction Stop; " : "") + set + "claude --resume " + psq(s.sessionId) + back;
+  }
   const env = s.envConfigDir ? "CLAUDE_CONFIG_DIR=" + shq(s.envConfigDir) + " " : "";
   return (s.cwd ? "cd " + shq(s.cwd) + " && " : "") + env + "claude --resume " + shq(s.sessionId);
 }
@@ -91,9 +101,20 @@ export function sessionsSignature(sessions: SessionInfo[]): string {
 
 const MIN = 60000;
 
-/** Wait before the next unattended scan of another machine. A paired one keeps its connection anyway, so only failures slow it down. */
+/** Wait before the next unattended scan of another machine. The whole list of a paired one may stand in the way of its terminals for many seconds, so it is asked seldom; what changes there is told by others, see farDue. */
 export function pollDelay(kind: string, failures: number): number {
-  return kind === "peer" && failures === 0 ? MIN / 4 : sshPollDelay(failures);
+  return kind === "peer" && failures === 0 ? 5 * MIN : sshPollDelay(failures);
+}
+
+/** So long after a key in a terminal of a machine its list is not asked for. */
+const TYPES_MS = 5000;
+/** Not sooner after the last one, also when something has changed there. */
+const CHANGED_MS = MIN;
+
+/** Whether the list of a paired machine is asked for now, without a wish of the person. `changed`: something happened there since; `typed`: the last key in one of its terminals. */
+export function farDue(now: number, m: { lastAt: number; nextAt: number; failures: number; changed: boolean; typed: number }): boolean {
+  if (now - m.typed < TYPES_MS) return false;
+  return now >= m.nextAt || (m.changed && m.failures === 0 && now >= m.lastAt + CHANGED_MS);
 }
 
 /** Wait before the next unattended scan of an ssh machine: 2 minutes, then 2, 4, 8 after failures in a row. */
@@ -344,12 +365,13 @@ export function accountGroups(machines: readonly { id: string; profiles: readonl
 /**
  * Looks until nobody runs it any more, for `ms` at most. A look that fails says nothing, so it is made again.
  * Null once it has ended; else who still runs it, or "unknown" when the last look failed. `slow`: it takes a while.
+ * `pause`: between two looks.
  */
-export async function untilEnded<L extends object>(look: () => Promise<L | null>, ms: number, slow: () => void): Promise<L | null | "unknown"> {
+export async function untilEnded<L extends object>(look: () => Promise<L | null>, ms: number, slow: () => void, pause = 600): Promise<L | null | "unknown"> {
   const began = Date.now();
   let told = false;
   for (;;) {
-    await new Promise((r) => setTimeout(r, 600));
+    await new Promise((r) => setTimeout(r, pause));
     const live = await look().catch(() => "unknown" as const);
     const took = Date.now() - began;
     if (!live || took >= ms) return live;
@@ -373,6 +395,17 @@ export function whenQuiet(ms: number, what: (name: string) => void): (name: stri
       }, ms),
     );
   };
+}
+
+/**
+ * Gives a session that runs to another account. `link` first: when that fails, it runs on and has lost
+ * nothing. And once more after its end: until then it may have made the folder for what belongs to it.
+ * Null: it did not end.
+ */
+export async function handOver(link: () => Promise<string>, end: (() => Promise<boolean>) | null): Promise<string | null> {
+  const path = await link();
+  if (!end) return path;
+  return (await end()) ? link().catch(() => path) : null;
 }
 
 /** What waits for the person, then what runs, then the newest. */

@@ -50,9 +50,10 @@ import { mountPersona } from "./persona/index";
 import { mountSwitch, type TalkSwitch } from "./talk/setting";
 import { mountApps } from "./apps/index";
 import type { KeptTab, Why } from "./terminal/tabs";
-import { FrontBefore, keptMeta, readNote, writeNote, type TabNote } from "./terminal/util";
+import { FrontBefore, keptMeta, readNote, strayNote, writeNote, type TabNote } from "./terminal/util";
 import { noteFrom, terminalOf } from "./devices/pure";
 import { machineName } from "./names";
+import { oldCopies, oldCopyText } from "./oldcopy";
 import goOn from "./go-on.txt?raw";
 import { runSmoke, type SmokeHandles } from "./smoke";
 import { followOwn, loadOwn, mine, onOwn, putOwn } from "./own";
@@ -62,6 +63,7 @@ import { HERE, MOST_APART, Once, SIZES, nextSize, type Here, type Step } from ".
 import { IS_MAC } from "./platform";
 import { sizePage } from "./remote/pages";
 import { atPrompt, besideOf, type Doing } from "./ui/signs";
+import { noUnseen } from "./ui/unseen";
 import { ROOM, keyOf } from "./waits/pure";
 import { PERSON, answered, as, asNow, byMenu, watchHands, who } from "./ui/who";
 
@@ -418,7 +420,7 @@ function start(): void {
       learnRemoteSoon(key, rec);
       if (activeClaudeKey === key) ctx.emit("active-session", rec.session);
     }
-    ctx.emit("sessions-changed", null);
+    ctx.emit("sessions-changed", { accounts: false, machine: rec.machine });
     if (n.restarted) return undefined;
     const title = (now && rec.session?.title) ?? n.title;
     const on = rec.machine === "local" ? "" : " on " + machineName(rec.machine);
@@ -649,7 +651,7 @@ function start(): void {
 
   /** Waits until nobody runs this session, see untilEnded. `next`: what comes then. */
   const hasEnded = (s: SessionInfo, next = "") =>
-    untilEnded(async () => runBy(await api.listSessions(s.machine), s), END_WAIT_MS, () => ctx.toast(`"${s.title}" is still ending.${next}`));
+    untilEnded(async () => runBy(await api.listSessions(s.machine), s), END_WAIT_MS, () => ctx.toast(`"${s.title}" is still ending.${next}`), s.machine === "local" ? undefined : 3000);
 
   /** Nobody could look whether it runs, and nobody else would stop a second copy: the person decides. */
   const openUnseen = (s: SessionInfo): Promise<boolean> =>
@@ -763,7 +765,7 @@ function start(): void {
     } catch (e) {
       ctx.toast("Could not end the session: " + errLine(e), "error");
     } finally {
-      ctx.emit("sessions-changed", null);
+      ctx.emit("sessions-changed", { accounts: false, machine: s.machine });
     }
     return false;
   };
@@ -872,7 +874,7 @@ function start(): void {
       );
       // Show the new session in the list once claude has registered it. Not for a login:
       // that is noticed when its tab exits; asking now would only cache 'not logged in'.
-      if (!isSubcommand(o.args)) window.setTimeout(() => ctx.emit("sessions-changed", null), 4000);
+      if (!isSubcommand(o.args)) window.setTimeout(() => ctx.emit("sessions-changed", { accounts: false, machine: o.machine }), 4000);
       return () => claudeTabs?.closeKey(key);
     },
     openFile(machine, path, opts) {
@@ -994,7 +996,7 @@ function start(): void {
         const rec = tabRecs.get(key);
         const login = !!rec?.login;
         const asks = asksAccounts({ login, closed: !claudeTabs?.has(key), code });
-        ctx.emit("sessions-changed", { accounts: login, machine: rec?.machine });
+        ctx.emit("sessions-changed", { accounts: login, machine: rec?.machine ?? "local" });
         if (asks && !login && rec) askAccountsSoon(rec.machine);
         const call = exitCalls.get(key);
         exitCalls.delete(key);
@@ -1051,13 +1053,8 @@ function start(): void {
     const go = as(PERSON, asNow);
     const kept = { claude: [] as KeptTab[], shell: [] as KeptTab[] };
     for (const p of await api.ptyList()) {
-      const n = readNote(p.note);
-      if (!n) {
-        // it runs and cannot be shown: say so instead of hiding it
-        void log("error", "terminal " + p.id + " runs, but its description cannot be read");
-        ctx.toast("A terminal from an earlier Tether is running and cannot be shown", "error");
-        continue;
-      }
+      const n = readNote(p.note) ?? strayNote(p.id, p.note);
+      if (!n) continue;
       // opened by another device on this machine: listed under Devices, and left on that screen
       if (!p.id.startsWith("far-") && n.spec.machine.startsWith("peer:")) continue;
       kept[n.pane].push({ id: p.id, spec: n.spec, meta: keptMeta(n) });
@@ -1532,6 +1529,7 @@ function start(): void {
   }).catch((e: unknown) => void log("error", "not back: " + errText(e)));
   onAppEvent("tether://not-back", notBack);
   notBack();
+  oldCopies.tell = (machine, path, changed) => ctx.toast(oldCopyText(machineName(machine), path, changed), "hint");
   listen<string>("tether://not-carried", (e) => ctx.toast("A session at its limit could not go on by itself: " + e.payload, "error")).catch((e: unknown) => void log("error", "listen not-carried: " + errText(e)));
   listen<{ id: string; why: string | null }>("tether://far-needs", ({ payload: { id, why } }) => {
     if (why === farNeeds.get(id)?.why) return;
@@ -1749,6 +1747,8 @@ function start(): void {
     const t = e.target instanceof Element ? e.target : null;
     if (!t?.closest("input, textarea, [contenteditable=true], .cm-content, .xterm")) e.preventDefault();
   });
+
+  noUnseen();
 
   const editorForSmoke = { count: () => (editor ? editor.count() : 0) };
   void restored.then(() => finish({ ctx, claude: claudeTabs, shell: shellTabs, editor: editorForSmoke, hush: messages.empty, said: () => messages.since(0) }));

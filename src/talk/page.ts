@@ -16,16 +16,20 @@ import { icon } from "../ui/icons";
 import { onlyStill } from "../ui/still";
 import { who } from "../ui/who";
 import { highlightCode, sanitized } from "../viewer/markdown";
+import { goesOn, type Cut } from "./back";
 import { Box, type Saying } from "./box";
-import { card } from "./cards";
-import { draw, type Hands } from "./draw";
+import { card, count } from "./cards";
+import { cardIs, type Values } from "./form";
+import type { Who } from "./left";
+import { draw, words as asWords, type Hands } from "./draw";
 import { Faces } from "./face";
 import { asText, atOnce, folderOf, nowOf, ranThere, saidOf, type Now } from "./lists";
-import { Panels } from "./panels";
+import { Panels, type Beside } from "./panels";
 import { above, blocks, emptyText, found, grown, isAtEnd, isAway, isLive, liveRows, since, stamp, stateWord, unknowns, unsure, type Block, type Facts, type Live, type Outcome, type Row, type Seen } from "./pure";
 import { Queue, type Waiting } from "./queue";
 import { isHere, maker, seen, wordsOf, type Goes } from "./text";
 import { Runs } from "./runs";
+import { Diff, type Reviewed } from "./diff";
 import { Work } from "./work";
 
 const KEY = IS_MAC ? "⌘J" : "Ctrl+Shift+J";
@@ -65,6 +69,21 @@ export interface Kept {
   unsure: { text: string; knew: string[] } | null;
   /** the terminal it was seen in last */
   pty: string;
+  /** what the person has put into the cards that are open, by the number of their question */
+  forms: Map<number, Values>;
+  /** questions beside the talk, with their answers */
+  besides: Beside[];
+  /** what they have looked at of the changes, and written to them */
+  review: Reviewed;
+  /** the person went back, and has said nothing since */
+  cut: Cut | null;
+  who: Who | null;
+  /** the session that was asked for words of an earlier tab */
+  asked: string | null;
+  /** Whose page it is, once that is known. What it says is for the person: something of an earlier tab came back. */
+  is(who: Who): string;
+  /** The person sees the page, or the terminal in its place. Also after they have gone to another tab. */
+  paged(on: boolean): void;
 }
 
 export const LOST = "Nothing says that your message arrived. Look whether it stands in Claude's box here.";
@@ -80,6 +99,8 @@ export class TalkPage {
   private readonly nextUp = h("div");
   private nextIs = "";
   private readonly now = h("div", { class: "tk-now", hidden: true }, this.nowLine, this.nextUp);
+  /** Where the talk ends since the person went back. */
+  private readonly ends = h("div", { class: "tk-ends", role: "status", "data-agent": "never", hidden: true });
   private readonly room = h("div", { "aria-hidden": "true" });
   private readonly scroller: HTMLElement;
   /** In place of a conversation: why there is none. */
@@ -95,12 +116,14 @@ export class TalkPage {
   private readonly panels: Panels;
   /** What runs beside it, at the side. */
   private readonly work: Work;
+  private readonly diff: Diff;
   /** The same in short, under the box. */
   private readonly runs: Runs;
   /** Claude's own lines around its prompt. */
   private readonly around: Around;
   private readonly voice: Voice;
   private readonly toWork = h("button", { class: "tk-quiet tk-to-work", type: "button", "data-agent": "never", "aria-expanded": "false" }, "Work");
+  private readonly toDiff = h("button", { class: "tk-quiet", type: "button", "data-agent": "never", "aria-expanded": "false", title: "What was changed, by file and line" }, "Changes");
   /** Mode, effort, context and limits, as Claude said them last. */
   private said: Now | null = null;
   private sayAt = "";
@@ -160,6 +183,7 @@ export class TalkPage {
       copy: (t) => void api.clipboardWrite(t).catch((e) => ctx.toast("Could not copy: " + errText(e), "error")),
       copyWords: (t) => this.hands.copy(bare.text(t)),
       whole: (row) => void this.whole(row),
+      back: (row) => this.panels.back(row),
       unfolded: kept.unfolded,
       all: false,
     };
@@ -193,9 +217,24 @@ export class TalkPage {
       commands: () => this.box.commands,
       run: (line) => this.say({ text: line }),
       terminal: (line) => this.inTerminal(line),
-      fill: (t) => this.box.fill(t),
+      fill: (t) => this.box.pick(t),
       focus: () => this.focus(),
-      work: () => this.work.show(),
+      work: () => this.toSide("work"),
+      besides: kept.besides,
+      said: () => this.rows,
+      draft: (t) => this.box.isEmpty && this.box.fill(t),
+      cut: (said, went) => {
+        kept.cut = { said, went, undone: false, knew: this.rows.filter((r) => r.kind === "person").map((r) => r.id) };
+        this.drawEnds();
+        this.toEnd();
+        // What came after it goes with the next look.
+        this.soon();
+      },
+      undone: (id) => {
+        if (kept.cut?.went.undo === id) kept.cut.undone = true;
+        this.drawEnds();
+      },
+      words: (text) => asWords(text, this.hands),
       open: (path) => isHere(path) && ctx.openFile(tab.spec.machine, slashes(path)),
       everything: () => this.everything(),
       copy: (t) => this.hands.copy(t),
@@ -206,7 +245,7 @@ export class TalkPage {
       },
     });
     // What is unfolded there is no matter of the page.
-    const inWork: Hands = { ...this.hands, unfolded: new Set(), whole: () => {} };
+    const inWork: Hands = { ...this.hands, unfolded: new Set(), whole: () => {}, back: undefined };
     this.work = new Work({
       pty,
       draw: (b) => draw(b, inWork),
@@ -216,14 +255,26 @@ export class TalkPage {
       front: () => this.front && !document.hidden && !this.facts?.away,
       seen: (all) => this.runs.take(all),
     });
+    this.diff = new Diff({
+      pty,
+      kept: kept.review,
+      rows: () => this.rows,
+      earlier: () => this.earlier,
+      cwd: () => this.facts?.cwd ?? null,
+      draft: (t) => this.box.isEmpty && (this.box.fill(t), true),
+      terminal: (line) => this.inTerminal(line),
+      focus: () => this.focus(),
+      // In a narrow page the box was away, and could not measure what was put into it.
+      moved: () => (this.beside(), this.box.fit()),
+    });
     this.runs = new Runs({
       pty,
       front: () => this.front && !document.hidden && !this.facts?.away,
       open: (id) => {
         const t = id ? this.runs.of(id) : null;
         if (id === null) (this.work.shut(), this.focus());
-        else if (t) this.work.open(t);
-        else this.work.show();
+        else if (t) (this.diff.shut(), this.work.open(t));
+        else this.toSide("work");
       },
       current: () => this.work.current,
       focus: () => this.focus(),
@@ -240,7 +291,8 @@ export class TalkPage {
       say: (text) => this.box.say(text, ["Go to the terminal", () => this.toTerminal()]),
       moved: () => this.settleSoon(),
     });
-    this.toWork.addEventListener("click", (e) => e.isTrusted && this.work.toggle());
+    this.toWork.addEventListener("click", (e) => e.isTrusted && (this.work.isOpen ? this.work.shut() : this.toSide("work")));
+    this.toDiff.addEventListener("click", (e) => e.isTrusted && (this.diff.isOpen ? this.diff.shut() : this.toSide("diff")));
     const toTerminal = h("button", { class: "tk-quiet", type: "button", title: `The same session in its terminal (${KEY})` }, "Terminal ", h("kbd", null, KEY));
     toTerminal.addEventListener("click", () => this.toggle());
     this.unfoldAll.addEventListener("click", () => this.setAll(!this.all));
@@ -252,16 +304,17 @@ export class TalkPage {
     const shut = h("button", { class: "tk-quiet", type: "button", title: "Close", "aria-label": "Close find" }, "×");
     shut.addEventListener("click", () => this.findClose());
     this.finder = h("div", { class: "tk-find", hidden: true }, this.findIn, this.findSays, step(-1), step(1), shut);
-    this.scroller = h("div", { class: "tk-page selectable", tabIndex: 0, role: "log", "aria-label": "What was said in this session" }, this.none, this.col, this.now, this.room);
+    this.scroller = h("div", { class: "tk-page selectable", tabIndex: 0, role: "log", "aria-label": "What was said in this session" }, this.none, this.col, this.ends, this.now, this.room);
     this.scroller.setAttribute("aria-live", "off");
     this.el = h(
       "div",
       { class: "tk" },
-      h("div", { class: "tk-head" }, this.name, this.where, this.state, this.unfoldAll, this.toWork, toTerminal),
+      h("div", { class: "tk-head" }, this.name, this.where, this.state, this.unfoldAll, this.toDiff, this.toWork, toTerminal),
       this.blocky,
       h("div", { class: "tk-body" }, this.finder, this.addressBar, this.scroller, this.below),
       h("div", { class: "tk-foot" }, this.cards, this.panels.el, this.around.above, this.box.el, this.around.below, this.runs.el),
       this.work.el,
+      this.diff.el,
     );
     this.settleCards = onlyStill(this.cards, "button");
     this.back.addEventListener("click", () => this.toggle());
@@ -271,6 +324,7 @@ export class TalkPage {
     });
     this.listenTo();
     tab.pane.append(this.el, this.why, this.back);
+    this.drawEnds();
     // It was read before: the terminal does not show up for the moment until the first look.
     if (kept.last !== null) {
       this.face();
@@ -359,6 +413,7 @@ export class TalkPage {
     this.settleCards();
     this.panels.shut();
     this.work.shut();
+    this.diff.shut();
     this.runs.end();
     this.around.end();
     this.voice.close();
@@ -438,6 +493,7 @@ export class TalkPage {
       if (view) this.focus();
       else (document.activeElement as HTMLElement | null)?.blur();
     }
+    this.kept.paged(view);
     if (changes && view) this.around.soon();
     if (changes && view) (this.unseen ? this.openEnd() : this.settle());
     this.tell();
@@ -572,7 +628,7 @@ export class TalkPage {
       }, (e) => this.ctx.toast("Could not read all of it: " + errText(e), "error"));
     } else if (which === "fold") this.setAll(!this.all);
     else if (which === "terminal") this.toTerminal();
-    else if (which === "work") this.work.show();
+    else if (which === "work" || which === "diff") this.toSide(which);
     else if (which === "now") void this.goNow();
     else this.panels.show(which, words);
   }
@@ -757,6 +813,10 @@ export class TalkPage {
     }
     this.rows.push(...seen.rows);
     this.arrived(seen.rows);
+    if (this.kept.cut && (seen.anew || goesOn(this.kept.cut, this.rows))) {
+      this.kept.cut = null;
+      this.drawEnds();
+    }
     const wrote = this.live.length > 0 || seen.live.length > 0;
     this.live = grown(this.live, seen.live);
     if (seen.facts.state !== "answers") this.kept.handed.length = 0;
@@ -766,6 +826,12 @@ export class TalkPage {
     }
     this.earlier = seen.earlier;
     this.facts = seen.facts;
+    if (seen.facts.state !== "starting") {
+      // One in which nothing was said cannot be opened again: its words belong to the folder.
+      const session = !seen.facts.guessed && this.rows.some((r) => r.kind === "person" || r.kind === "claude") ? seen.facts.session : null;
+      const says = seen.facts.guessed ? "" : this.kept.is({ machine: this.tab.spec.machine, session, folder: seen.facts.cwd || this.tab.spec.cwd });
+      if (says) this.box.say(says);
+    }
     const names = unknowns(seen.rows).filter((n) => !this.told.has(n));
     if (names.length) {
       for (const n of names) this.told.add(n);
@@ -828,6 +894,7 @@ export class TalkPage {
       } while (!rows.length && more);
       const from = this.scroller.scrollHeight - this.scroller.scrollTop;
       this.rows = [...rows, ...this.rows];
+      this.kept.cut?.knew.push(...rows.map((r) => r.id));
       this.earlier = more;
       this.render();
       // What the person reads stays where it is.
@@ -863,6 +930,13 @@ export class TalkPage {
   private blocks(): Block[] {
     if (!this.made || this.madeOf !== this.rows || this.madeN !== this.rows.length) [this.made, this.madeOf, this.madeN] = [blocks([...this.rows, ...liveRows(this.live)]), this.rows, this.rows.length];
     return this.made;
+  }
+
+  private drawEnds(): void {
+    const { cut } = this.kept;
+    this.ends.hidden = !cut;
+    this.ends.replaceChildren(...(cut ? this.panels.ends(cut) : []));
+    this.settleSoon();
   }
 
   private renderSoon(): void {
@@ -984,24 +1058,34 @@ export class TalkPage {
     this.settle();
   }
 
+  /** There is one side: what stands there makes room. */
+  private toSide(which: "work" | "diff"): void {
+    if (which === "work") this.diff.shut();
+    else this.work.shut();
+    this[which].show();
+  }
+
   /** The panel at the side begins under the head. In a narrow page it leaves the box and the questions free. */
   private beside(): void {
-    const on = this.work.isOpen;
+    const on = this.work.isOpen || this.diff.isOpen;
     this.runs.draw();
     this.el.style.setProperty("--tk-high", this.el.clientHeight + "px");
     this.el.classList.toggle("has-side", on);
-    this.toWork.setAttribute("aria-expanded", String(on));
+    this.el.classList.toggle("has-changes", this.diff.isOpen);
+    this.toWork.setAttribute("aria-expanded", String(this.work.isOpen));
+    this.toDiff.setAttribute("aria-expanded", String(this.diff.isOpen));
     if (!on) return;
     const body = this.scroller.parentElement!;
-    this.work.el.style.setProperty("--side-top", body.offsetTop + "px");
-    this.work.el.style.setProperty("--side-foot", this.el.clientHeight - body.offsetTop - body.offsetHeight + "px");
+    this.el.style.setProperty("--side-top", body.offsetTop + "px");
+    this.el.style.setProperty("--side-foot", this.el.clientHeight - body.offsetTop - body.offsetHeight + "px");
   }
 
   /** The room under the last message, so that it can stand at the top while the answer is short. */
   private settle(): void {
     if (this.gone || !this.front) return;
     const said = [...this.col.children].reverse().find((e) => e.classList.contains("tk-said")) as HTMLElement | undefined;
-    const end = this.now.hidden ? this.col.offsetTop + this.col.offsetHeight : this.now.offsetTop + this.now.offsetHeight;
+    const tail = [this.now, this.ends].find((e) => !e.hidden) ?? this.col;
+    const end = tail.offsetTop + tail.offsetHeight;
     const need = said ? this.scroller.clientHeight - (end - said.offsetTop) - 24 : 0;
     this.room.style.height = Math.max(0, need) + "px";
     const held = this.held && this.drawn.get(this.held)?.el;
@@ -1066,6 +1150,7 @@ export class TalkPage {
       void api.log("error", "talk, questions: " + errText(e));
     }
     if (this.gone) return;
+    this.around.now();
     this.drawCards();
     if (this.facts) {
       this.head();
@@ -1085,20 +1170,29 @@ export class TalkPage {
       if (had) this.box.focus();
     }
     shown.forEach((a, n) => {
-      const as = JSON.stringify([a.away, a.sent, a.long, a.doubt, a.ways, n, shown.length]);
+      const as = cardIs(a);
       const had = this.drawnCards.get(a.id);
-      if (had?.as === as) return;
-      const el = card(a, { n: n + 1, all: shown.length }, {
+      // Another one that comes or goes changes its number only: the person may be writing in it.
+      if (had?.as === as) return count(had.el, n + 1, shown.length);
+      const el = card(a, {
         terminal: () => this.toTerminal(),
         failed: (e) => this.ctx.toast("The answer was not taken: " + errText(e), "error"),
         answered: () => void this.lookAsks(),
+        values: () => {
+          const { forms } = this.kept;
+          if (!forms.has(a.id)) forms.set(a.id, new Map());
+          return forms.get(a.id)!;
+        },
+        open: (url) => openUrl(url),
       });
       // Its machine does not answer now, and an answer would be lost.
       el.inert = a.away;
+      count(el, n + 1, shown.length);
       if (had) had.el.replaceWith(el);
       else this.cards.append(el);
       this.drawnCards.set(a.id, { as, el });
     });
+    for (const id of this.kept.forms.keys()) if (!this.asks.some((a) => a.id === id)) this.kept.forms.delete(id);
     this.settleCards();
   }
 
@@ -1108,9 +1202,10 @@ export class TalkPage {
     const take = () => (e.preventDefault(), e.stopPropagation());
     const main = appKeys(e) || (mainKey(e) && !e.shiftKey && !e.altKey);
     const field = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
-    if (this.work.el.contains(e.target as Node) && !main) {
+    const side = [this.work, this.diff].find((s) => s.el.contains(e.target as Node));
+    if (side && !main) {
       // Its keys are its own: Escape here stops no answer.
-      if (e.key === "Escape" && !e.isComposing) (take(), this.work.escape());
+      if (e.key === "Escape" && !e.isComposing) (take(), side.escape());
       return;
     }
     // Back into the box. It stops nothing either.

@@ -1,17 +1,21 @@
 // Sessions as pages: which tab has one, and the way between a page and its terminal. Loaded only once
 // the person has switched it on, see `setting.ts`.
+import { newReview } from "./diff";
 import "./talk.css";
 import { api } from "../api";
 import type { AppCtx } from "../ctx";
 import type { FrontTab } from "../terminal/tabs";
 import { Faces } from "./face";
 import { LOST, TalkPage, type Kept } from "./page";
+import { added, leaves, leftOf, taken, whoIs, without, type Left, type Who } from "./left";
 import { Queue, restored } from "./queue";
 
 /** Drafts and what waits, by tab. */
 const KEEP = "tether.talk";
 /** So often one that is not in front is asked whether it takes what waits for it. */
 const ASIDE_MS = 2000;
+/** So often a paired machine hears that its page is still here. After 150 seconds without it, it counts as gone. */
+const HERE_MS = 30_000;
 
 export interface TalkTabs {
   /** The session in front; null for a web page, the persona, or nothing. */
@@ -52,7 +56,7 @@ export function mountTalk(ctx: AppCtx, tabs: TalkTabs): Talk {
     saving ||= window.setTimeout(() => {
       saving = 0;
       for (const [key, k] of kept) {
-        if (k.queue.kept.draft || k.queue.kept.aside || k.queue.all.length || k.faces.choice === "terminal") saved[key] = { ...k.queue.kept, face: k.faces.choice };
+        if (k.queue.kept.draft || k.queue.kept.aside || k.queue.all.length || k.faces.choice === "terminal") saved[key] = { ...k.queue.kept, face: k.faces.choice, who: k.who };
         else delete saved[key];
       }
       try {
@@ -61,6 +65,56 @@ export function mountTalk(ctx: AppCtx, tabs: TalkTabs): Talk {
         /* the page works without */
       }
     }, 500);
+  };
+
+  /** The words of tabs that are gone. */
+  let left: Left[] | null = null;
+  const leave = (all: Left[]) => {
+    left = all;
+    void api.talkLeave(all).catch((e: unknown) => void api.log("error", "what was written in a tab: " + String(e)));
+  };
+  /** Tabs that went before the file was read. */
+  const early: Left[] = [];
+  void api.talkLeft().catch(() => []).then((raw) => {
+    left = leftOf(raw, Date.now());
+    if (early.length) leave(early.reduce(added, left));
+    page?.soon();
+  });
+  /** What a tab says of itself, until its page knows more. */
+  const begunAs = (tab: FrontTab): Who => {
+    const args = tab.spec.args ?? [];
+    const at = args.indexOf("--resume");
+    return { machine: tab.spec.machine, session: at < 0 ? null : args[at + 1] ?? null, folder: tab.spec.cwd };
+  };
+  /** Whose words are in a tab, also before it has a page again. */
+  const whose = (key: string): Who | null => kept.get(key)?.who ?? ((saved[key] as { who?: Who } | undefined)?.who || null);
+  const is = (key: string, k: Kept, who: Who): string => {
+    if (whoIs(who) !== (k.who && whoIs(k.who))) {
+      k.who = who;
+      save();
+    }
+    // Once for each session: a tab that is open already does not get the words of one closed beside it.
+    if (!left || k.asked === whoIs(who)) return "";
+    k.asked = whoIs(who);
+    const { mine, rest } = taken(left, who, Date.now());
+    if (mine.length) leave(rest);
+    // Its tab before went with the whole of Tether, and nobody closed it.
+    for (const [other, was] of Object.entries(saved)) {
+      const its = (was as { who?: Who } | null)?.who;
+      if (other === key || kept.has(other) || !its?.session || whoIs(its) !== whoIs(who)) continue;
+      const l = leaves(its, restored(was), 0, Date.now());
+      if (l) mine.push(l);
+      delete saved[other];
+      save();
+    }
+    for (const l of mine) k.queue.back(l);
+    return without(mine.reduce((n, l) => n + l.pictures, 0));
+  };
+  const gone = (key: string) => {
+    const who = whose(key);
+    const k = kept.get(key);
+    const words = who && leaves(who, k?.queue.kept ?? restored(saved[key]), k?.queue.pictures.length ?? 0, Date.now());
+    if (words) left ? leave(added(left, words)) : early.push(words);
   };
 
   /** What waits goes also while the person is with another session. */
@@ -94,6 +148,18 @@ export function mountTalk(ctx: AppCtx, tabs: TalkTabs): Talk {
     }
   }, ASIDE_MS);
 
+  /** Which terminals have been told that the person sees their page. Only those get the form of a tool server. */
+  const paged = new Map<string, string>();
+  const tellPaged = (key: string, pty: string, on: boolean) => {
+    if (on ? paged.get(key) === pty : !paged.has(key)) return;
+    if (on) paged.set(key, pty);
+    else paged.delete(key);
+    void api.talkForms(pty, on).catch(() => {});
+  };
+  const here = window.setInterval(() => {
+    for (const pty of paged.values()) void api.talkForms(pty, true).catch(() => {});
+  }, HERE_MS);
+
   const change = () => {
     const tab = tabs.frontTab();
     const pty = tab?.view.ptyId ?? null;
@@ -105,7 +171,7 @@ export function mountTalk(ctx: AppCtx, tabs: TalkTabs): Talk {
     if (!k) {
       const was = saved[tab.key] as { face?: unknown } | undefined;
       const faces = new Faces(was?.face === "terminal" ? "terminal" : "view", (why) => void api.talkCount(why, []).catch(() => {}));
-      kept.set(tab.key, (k = { faces, last: null, unfolded: new Set(), unsure: null, queue: new Queue(restored(was), save), handed: [], pty }));
+      kept.set(tab.key, (k = { faces, last: null, unfolded: new Set(), unsure: null, queue: new Queue(restored(was), save), handed: [], pty, who: (was as { who?: Who } | undefined)?.who ?? begunAs(tab), asked: null, is: (who) => is(tab.key, kept.get(tab.key)!, who), forms: new Map(), besides: [], review: newReview(), cut: null, paged: (on) => tellPaged(tab.key, kept.get(tab.key)?.pty ?? pty, on) }));
     }
     k.pty = pty;
     const p = new TalkPage(ctx, tab, pty, k);
@@ -145,6 +211,8 @@ export function mountTalk(ctx: AppCtx, tabs: TalkTabs): Talk {
       if (tabs.frontTab()?.key === key) (change(), page?.soon());
     }),
     ctx.on("tab-gone", (key) => {
+      gone(key);
+      kept.get(key)?.paged(false);
       kept.delete(key);
       delete saved[key];
       save();
@@ -180,9 +248,11 @@ export function mountTalk(ctx: AppCtx, tabs: TalkTabs): Talk {
     },
     end() {
       window.clearInterval(aside);
+      window.clearInterval(here);
       for (const off of offs) off();
       page?.end();
       page = null;
+      for (const k of kept.values()) k.paged(false);
     },
   };
 }

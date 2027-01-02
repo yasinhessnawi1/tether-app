@@ -771,9 +771,10 @@ fn quit_without_page(app: &AppHandle, request: u64) {
             // The person stopped what ran: nothing brings it back, here or in the service.
             Some(false) => app_exit(app, 0),
             Some(true) => drop(std::thread::spawn(move || {
-                if let Err(e) = quit_and_keep(&app) {
-                    eprintln!("quit: the sessions could not be kept running: {e}");
-                }
+                util::told_if_not_kept(quit_and_keep(&app), |why| {
+                    eprintln!("quit: {why}");
+                    app.dialog().message(why).title("Tether is still open").kind(MessageDialogKind::Error).show(|_| {});
+                });
             })),
             None => {}
         }
@@ -1027,7 +1028,27 @@ fn also_at(ptys: &pty::PtyManager, place: &str) {
     }
 }
 
+/// What the person types reaches Claude as they typed it: no curly quotes, and "--all" keeps its two dashes.
+/// WebKit asks for these before it asks the system. Only for this run, nothing is written down.
+#[cfg(target_os = "macos")]
+fn words_stay() {
+    use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
+    // SAFETY: public methods of Foundation with their documented signatures. The strings end with a zero.
+    unsafe {
+        let no: Retained<AnyObject> = msg_send![class!(NSNumber), numberWithBool: false];
+        let all: Retained<AnyObject> = msg_send![class!(NSMutableDictionary), dictionary];
+        for name in [c"WebAutomaticQuoteSubstitutionEnabled", c"WebAutomaticDashSubstitutionEnabled"] {
+            let name: Retained<AnyObject> = msg_send![class!(NSString), stringWithUTF8String: name.as_ptr()];
+            let _: () = msg_send![&*all, setObject: &*no, forKey: &*name];
+        }
+        let settings: Retained<AnyObject> = msg_send![class!(NSUserDefaults), standardUserDefaults];
+        let _: () = msg_send![&*settings, registerDefaults: &*all];
+    }
+}
+
 pub fn run() {
+    #[cfg(target_os = "macos")]
+    words_stay();
     let _only = (!smoke_mode()).then(only_one);
     start_smoke_deadline();
     if !smoke_mode() {
@@ -1140,6 +1161,7 @@ pub fn run() {
                 // Whoever held a button there holds it no more.
                 dictate::page_gone(webview.app_handle());
                 talk::page_gone();
+                webview.state::<pty::PtyManager>().asks().pages_gone();
             }
         })
         .setup(|app| {
@@ -1163,6 +1185,7 @@ pub fn run() {
             if !smoke_mode() || smoke_look() {
                 show_questions(app.handle());
             }
+            talk::back::watch();
             talk::lists::watch();
             if !smoke_mode() {
                 // After the above, which gives sessions the tools of Tether.
@@ -1232,6 +1255,7 @@ pub fn run() {
             pty::pty_ack,
             pty::pty_pid,
             pty::pty_seen,
+            pty::pty_look,
             pty::clipboard_write,
             fsops::fs_home,
             fsops::fs_list,
@@ -1295,6 +1319,11 @@ pub fn run() {
             talk::commands::talk_mode,
             talk::commands::talk_digit,
             talk::commands::talk_voice,
+            talk::commands::talk_forms,
+            talk::commands::talk_left,
+            talk::commands::talk_leave,
+            talk::commands::talk_back,
+            talk::commands::talk_beside,
             dictate::dictate,
             talk::commands::talk_lay,
             talk::commands::talk_task,

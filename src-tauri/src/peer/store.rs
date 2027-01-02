@@ -163,6 +163,11 @@ impl Store {
         })
     }
 
+    /// It stays paired and may do nothing here any more.
+    pub fn shut_out(&self, id: &EndpointId) -> Result<(), String> {
+        self.change(|all| all.iter_mut().filter(|p| p.id == *id).for_each(|p| p.controls_me = false))
+    }
+
     pub fn remove(&self, id: &EndpointId) -> Result<(), String> {
         self.change(|all| all.retain(|p| p.id != *id))
     }

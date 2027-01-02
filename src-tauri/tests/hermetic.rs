@@ -1269,6 +1269,13 @@ fn pages(fx: &Fx) {
         page_until(&mgr, &views, &tab, status, |f| f.state != State::Prompt || f.background);
         assert!(views.restart(&mgr, &tab).is_err(), "{status}");
     }
+    // Its terminal rests, and its file has not followed yet: a command may still run.
+    says(&tab, "busy");
+    std::thread::sleep(Duration::from_millis(300));
+    mgr.write(&tab, b"/state idle\r").unwrap();
+    page_until(&mgr, &views, &tab, "the terminal rests", |f| f.state == State::Prompt);
+    let why = views.restart(&mgr, &tab).unwrap_err();
+    assert!(why.contains("does not say"), "{why}");
     says(&tab, "idle");
     page_until(&mgr, &views, &tab, "rest", |f| f.state == State::Prompt && !f.background);
     // Nor with words of the person in Claude's box.

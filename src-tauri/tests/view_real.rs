@@ -17,7 +17,7 @@ use tether_lib::pty::{Doing, PtyManager};
 use tether_lib::talk::rows::{Kind, Row};
 use tether_lib::talk::send::{Digit, Do, Outcome};
 use tether_lib::talk::work::Act;
-use tether_lib::talk::{lists, Facts, Message, State, Views};
+use tether_lib::talk::{beside, lists, Facts, Message, State, Views};
 use tether_lib::types::{PtyEvent, PtySpec};
 use tether_lib::os;
 
@@ -162,6 +162,40 @@ fn trusts(p: &mut Page) {
         assert!(p.since.elapsed() < Duration::from_secs(120), "it does not come to rest: {}", p.words());
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// One Ctrl+C of the person never ends Claude: not at its prompt, and in an answer it stops that alone.
+fn ctrl_c(p: &mut Page) {
+    p.ptys.write(&p.tab, b"\x03").unwrap();
+    // It says "press again to exit" for a moment.
+    std::thread::sleep(Duration::from_secs(4));
+    p.rests("the prompt after Ctrl+C");
+    p.answered("After one Ctrl+C");
+    assert_eq!(p.say("Tell me word by word"), Outcome::Sent);
+    p.until("the first words", 30, |f, _| f.state == State::Answers);
+    std::thread::sleep(Duration::from_secs(3));
+    let from = Instant::now();
+    p.ptys.write(&p.tab, b"\x03").unwrap();
+    p.rests("the prompt after Ctrl+C in an answer");
+    // The whole answer takes much longer.
+    assert!(from.elapsed() < Duration::from_secs(10), "it was not stopped: {:?}", from.elapsed());
+    std::thread::sleep(Duration::from_secs(4));
+    p.answered("After Ctrl+C in an answer");
+}
+
+fn ctrl_c_twice(mut p: Page) {
+    trusts(&mut p);
+    for _ in 0..2 {
+        p.ptys.write(&p.tab, b"\x03").unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    let from = Instant::now();
+    while !matches!(p.ptys.doing(&p.tab), None | Some(Doing::Ended)) {
+        assert!(from.elapsed() < Duration::from_secs(15), "two did not end it: {}", p.words());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    eprintln!("{:6.1} s  two of them end it", p.since.elapsed().as_secs_f32());
+    p.ptys.kill_all();
 }
 
 fn with_the_mod(mut p: Page, work: &Path) {
@@ -357,6 +391,21 @@ fn by_the_box(p: &mut Page) {
     assert!(list(p, "commands").as_array().unwrap().iter().any(|c| c["name"] == "compact"));
     assert_eq!(list(p, "now")["mode"], "default");
     assert!(list(p, "history").as_array().unwrap().iter().any(|h| h["text"] == "Without it, then"));
+
+    // A question beside the talk: it is answered, and nothing of it stays in the session.
+    let rows = p.rows.len();
+    let ask = |id: &str, q: Option<&str>| beside::step(p.ptys.doors(), &p.tab, id, q);
+    ask("a1", Some("What was the word?")).unwrap();
+    ask("a2", Some("And the other one?")).unwrap();
+    let from = Instant::now();
+    for id in ["a2", "a1"] {
+        let v = std::iter::repeat_with(|| ask(id, None).unwrap()).take(4).find(|v| !v.is_null()).expect("no answer beside the talk");
+        assert_eq!(v, json!({ "text": "The scripted answer." }));
+    }
+    eprintln!("beside the talk: two answers after {} ms", from.elapsed().as_millis());
+    std::thread::sleep(Duration::from_secs(1));
+    p.look();
+    assert_eq!((p.rows.len(), p.look().state), (rows, State::Prompt), "{:#?}", p.rows);
 
     // A setting is changed by its command, and Claude's own list says so.
     let verbose = |p: &Page| list(p, "config").as_array().unwrap().iter().find(|r| r["key"] == "verbose").map(|r| r["value"].clone());
@@ -583,6 +632,7 @@ fn the_page_and_the_real_claude() {
     p.rests("the prompt after Stop");
     assert_eq!(stopped, Outcome::Stopped, "it had begun to speak: {:#?}", p.rows);
     p.answered("And on");
+    ctrl_c(&mut p);
 
     // A command stands there until the person presses Enter. Then the box counts as empty again.
     assert_eq!(p.say("/context"), Outcome::Stands);
@@ -618,6 +668,7 @@ fn the_page_and_the_real_claude() {
     assert_eq!(p.say("Beside it"), Outcome::Typed);
 
     p.ptys.kill_all();
+    ctrl_c_twice(opened(&work));
     #[cfg(unix)]
     started_again(opened(&work), &root);
 

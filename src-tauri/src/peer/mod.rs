@@ -2,12 +2,15 @@
 
 #[cfg(feature = "gui")]
 pub mod commands;
+mod calm;
 pub mod check;
 pub mod code;
 pub mod join;
 pub mod names;
 pub mod net;
 pub mod service;
+#[cfg(test)]
+mod slow;
 pub mod store;
 pub mod term;
 pub mod wire;

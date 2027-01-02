@@ -1,4 +1,5 @@
 // CONTRACT FILE -- the only place the frontend talks to the Rust backend.
+import type { BackAct } from "./talk/back";
 import type { Ask } from "./notch/pure";
 import type { Pr } from "./prs/pure";
 import type { Asks, ListName } from "./talk/lists";
@@ -9,6 +10,7 @@ import type { SourceNews } from "./source/pure";
 import type { Change, Entries, Old, OwnAbout } from "./own/pure";
 import type { MenuState } from "./menubar";
 import { learnNames } from "./names";
+import { oldCopies } from "./oldcopy";
 import { IS_WINDOWS } from "./platform";
 import { invoke, Channel, convertFileSrc } from "@tauri-apps/api/core";
 
@@ -146,7 +148,7 @@ export interface RoomIdea { id: number; text: string; /** the session that wrote
 
 export interface ShelfAnswer { choice: string | null; comment: string; /** the person did what was asked */ done: boolean; /** the person does not want to answer */ dropped: boolean; at: number }
 /** What a session asked and could work without for a while. */
-export type AskAnswer = { kind: "allow" } | { kind: "deny" } | { kind: "choose"; answers: Record<string, string> } | { kind: "words"; text: string } | { kind: "way"; way: string; words?: string };
+export type AskAnswer = { kind: "allow" } | { kind: "deny" } | { kind: "choose"; answers: Record<string, string> } | { kind: "words"; text: string } | { kind: "way"; way: string; words?: string } | { kind: "form"; content: Record<string, unknown> };
 
 /** Something a session tells the person by itself. All of it is its own words, but for who and where. */
 export interface NewsCard {
@@ -507,6 +509,8 @@ export const api = {
   ptyPid: (id: string) => invoke<number | null>("pty_pid", { id }),
   /** The person looks at this terminal: it stops counting in the Dock badge. */
   ptySeen: (id: string) => invoke<void>("pty_seen", { id }),
+  /** Whether the person has this terminal before them. One on another machine that nobody looks at waits with coming back after a break. */
+  ptyLook: (id: string, on: boolean) => invoke<void>("pty_look", { id, on }),
   clipboardWrite: (text: string) => invoke<void>("clipboard_write", { text }),
   ptyResize: (id: string, cols: number, rows: number) => invoke<void>("pty_resize", { id, cols, rows }),
   ptyKill: (id: string) => invoke<void>("pty_kill", { id }),
@@ -524,7 +528,7 @@ export const api = {
   fsWriteText: (machine: MachineId, path: string, text: string, expectedMtimeMs?: number, expectedSize?: number) =>
     invoke<FileStamp>("fs_write_text", { machine, path, text, expectedMtimeMs, expectedSize }),
   /** A local file to display; remote files are downloaded into a cache first (refused above `maxBytes`). */
-  fsLocalPath: (machine: MachineId, path: string, maxBytes?: number) => invoke<string>("fs_local_path", { machine, path, maxBytes }),
+  fsLocalPath: (machine: MachineId, path: string, maxBytes?: number) => invoke<{ path: string; old: number | null }>("fs_local_path", { machine, path, maxBytes }).then((f) => (oldCopies.saw(machine, path, f.old), f.path)),
   /** Stream a remote file to `dest`, a path on this Mac. */
   fsDownload: (machine: MachineId, path: string, dest: string) => invoke<void>("fs_download", { machine, path, dest }),
   /** Rejects with "NO_BROWSER" when there is nothing to print with: no web view that can (a Mac has one) and no Chromium-family browser. */
@@ -676,6 +680,15 @@ export const api = {
   talkStop: (tab: string) => invoke<Outcome>("talk_stop", { tab }),
   /** Ends the program of a session that rests and resumes the session with what shows its text live. */
   talkRestart: (tab: string) => invoke<void>("talk_restart", { tab }),
+  /** Going back to an earlier message; all but looking only for the person who has just pressed. */
+  talkBack: (tab: string, act: BackAct) => invoke<unknown>("talk_back", { tab, act }),
+  /** A question beside the talk. Without one: its answer, or null when that has not come yet. */
+  talkBeside: (tab: string, id: string, question?: string) => invoke<unknown>("talk_beside", { tab, id, question: question ?? null }),
+  /** This session's page is what the person sees: only then the form of a tool server stands on it. */
+  talkForms: (tab: string, on: boolean) => invoke<void>("talk_forms", { tab, on }),
+  /** What was written in tabs that are gone, see talk/left.ts. */
+  talkLeft: () => invoke<unknown>("talk_left"),
+  talkLeave: (all: unknown[]) => invoke<void>("talk_leave", { all }),
   talkClose: (tab: string) => invoke<void>("talk_close", { tab }),
   /** Counts why the terminal came up, and the names of what is not known. Never words of a session. */
   talkCount: (why: string, unknown: string[]) => invoke<void>("talk_count", { why, unknown }),

@@ -48,8 +48,12 @@ describe("h", () => {
     const el = make({ class: false, title: false, "data-x": false, onClick: false });
     expect(el.className).toBe("");
     expect(el.title).toBe("");
-    expect(el.attrs).toEqual({});
+    expect(el.attrs).toEqual({ autocorrect: "off" });
     expect(el.listeners).toEqual([]);
+  });
+  it("lets no field correct what is typed into it", () => {
+    for (const tag of ["input", "textarea"] as const) expect((h(tag) as unknown as FakeEl).attrs).toEqual({ autocorrect: "off" });
+    expect((h("div") as unknown as FakeEl).attrs).toEqual({});
   });
   it("leaves out null and undefined", () => {
     const el = make({ title: null, spellcheck: undefined });

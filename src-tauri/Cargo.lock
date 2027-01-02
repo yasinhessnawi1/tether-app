@@ -5773,7 +5773,7 @@ dependencies = [
 
 [[package]]
 name = "tether"
-version = "0.24.1"
+version = "0.26.0"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -5781,6 +5781,8 @@ dependencies = [
  "dirs 6.0.0",
  "iroh",
  "libc",
+ "miniz_oxide 0.9.1",
+ "noq-proto",
  "objc2",
  "portable-pty",
  "rusqlite",

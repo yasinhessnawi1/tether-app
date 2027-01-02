@@ -22,6 +22,8 @@ use crate::talk::{its_file, Its};
 const LOOK: Duration = Duration::from_secs(1);
 /// Where to look is looked for this often only.
 const SEEK: Duration = Duration::from_secs(5);
+/// A new session writes its file a moment after its start: so often it is sought at each look.
+const SOON: u32 = 15;
 /// So much of the end of a transcript is read. A longer line belongs to a turn that runs.
 const TAIL: u64 = 128 * 1024;
 /// And so much where a turn is over and what the person said is not in there: Claude writes down all that it was
@@ -243,6 +245,8 @@ pub struct Place {
     /// The session, and its transcript.
     script: Option<(String, PathBuf)>,
     sought: Option<Instant>,
+    /// How often it was sought since the program started.
+    times: u32,
     read: Option<(u64, Option<SystemTime>)>,
     end: End,
     full: Option<(u64, u64)>,
@@ -267,8 +271,9 @@ impl Place {
     }
 
     fn seek(&mut self) -> bool {
-        let now = self.sought.is_none_or(|t| t.elapsed() >= SEEK);
+        let now = self.times < SOON || self.sought.is_none_or(|t| t.elapsed() >= SEEK);
         if now {
+            self.times += 1;
             self.sought = Some(Instant::now());
         }
         now
@@ -377,6 +382,15 @@ mod tests {
     }
     fn end(all: &[Value]) -> End {
         end_of(all.iter().map(|v| v.to_string() + "\n").collect::<String>().as_bytes())
+    }
+
+    #[test]
+    fn a_new_session_is_sought_at_each_look_and_later_seldom() {
+        let mut place = Place::default();
+        assert!((0..SOON).all(|_| place.seek()));
+        assert!(!place.seek());
+        place.sought = Instant::now().checked_sub(SEEK);
+        assert!(place.seek() && !place.seek());
     }
 
     #[test]

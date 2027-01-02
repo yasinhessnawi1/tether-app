@@ -16,6 +16,9 @@
 //! of an important folder in auto mode. So the card stays, marked as sent, until nobody says any more
 //! that Claude asks. When Claude still asks, the card says that too (`follow`).
 //!
+//! The form of a tool server (`form`) is another hook, and Claude's own form is not there while it waits. So it is held only
+//! while a page of its session shows it, and let go the moment that ends: then the form comes in the terminal.
+//!
 //! The way in only takes questions. An answer comes from the person's own click, here or on a
 //! paired machine that may control this one (`Step`), so that no program, and no session, can
 //! answer itself through it. A machine tells the others of its own questions alone.
@@ -31,6 +34,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::desk::HERE;
+use crate::form;
 use crate::pty::PtyManager;
 use crate::sessions::LastAnswer;
 
@@ -63,6 +67,9 @@ const PATIENCE: u32 = 7 * 24 * 3600;
 const HELD: Duration = Duration::from_millis(if cfg!(test) { 200 } else { 5000 });
 /// So long a Tether may take to start again, as after an update.
 const RESTART: Duration = Duration::from_secs(30);
+/// So long the page of a paired machine counts as there without a word from it. It says so every 30 seconds, and later when
+/// its window is hidden.
+const PAGED: Duration = Duration::from_secs(150);
 /// A paired machine that asks for the questions hears of a new one within this call.
 pub const VISIT: Duration = Duration::from_secs(20);
 /// What is larger goes to a paired machine without its text. No more than this goes at once.
@@ -118,7 +125,7 @@ fn hooks_on(windows: bool, exe: &str, place: Option<&str>) -> Value {
     let args: Vec<&str> = std::iter::once("--ask").chain(place).collect();
     let mut hook = command(windows, exe, &args);
     hook["timeout"] = json!(PATIENCE);
-    json!({ "PermissionRequest": [{ "hooks": [hook] }] })
+    json!({ "PermissionRequest": [{ "hooks": [&hook] }], (form::EVENT): [{ "hooks": [&hook] }] })
 }
 
 /// A hook that runs this program.
@@ -173,7 +180,12 @@ fn leave_with_claude() {
 /// Hands a question to the Tether that runs and waits for the answer. When that one ends, the
 /// question still stands in the terminal, so the next one gets it. None: nobody answers here.
 pub(crate) fn put(dir: &Path, tab: Option<String>, hook: &str) -> Option<String> {
-    let hook: Value = serde_json::from_str(hook).ok()?;
+    let text = hook;
+    let mut hook: Value = serde_json::from_str(text).ok()?;
+    let is_form = hook["hook_event_name"] == form::EVENT;
+    if is_form {
+        hook[form::ORDER] = json!(form::order(text));
+    }
     let mut broke: Option<Instant> = None;
     loop {
         if let Some(line) = hand_over(dir, tab.clone(), hook.clone(), None) {
@@ -181,7 +193,8 @@ pub(crate) fn put(dir: &Path, tab: Option<String>, hook: &str) -> Option<String>
             if let Some(answer) = hear(line) {
                 return Some(answer);
             }
-            if since.elapsed() >= HELD {
+            // Claude's own form does not stand there yet, so nobody waits for the next Tether.
+            if since.elapsed() >= HELD && !is_form {
                 broke = Some(Instant::now());
             }
         }
@@ -320,6 +333,8 @@ pub enum Answer {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         words: Option<String>,
     },
+    /// A form as the person has filled it in, or their yes to an address, which they have opened.
+    Form { content: Value },
 }
 
 /// What is said of a session now.
@@ -347,6 +362,7 @@ type OnWords = Arc<dyn Fn(&Ask, &str) -> Result<(), String> + Send + Sync>;
 type OnAway = Box<dyn Fn(&Ask) + Send + Sync>;
 type OnLook = Arc<dyn Fn(&Ask) -> Look + Send + Sync>;
 type OnGuard = Arc<dyn Fn(Option<&str>, &Value) -> Value + Send + Sync>;
+type OnForm = Arc<dyn Fn(&str) + Send + Sync>;
 type OnRoom = Arc<dyn Fn(Option<&str>, &Value) -> (String, bool) + Send + Sync>;
 
 #[derive(Default)]
@@ -364,6 +380,10 @@ struct Inner {
     /// Where it listens already: the folder, and what stands there.
     doors: Mutex<HashMap<PathBuf, String>>,
     look: Mutex<Option<OnLook>>,
+    form: Mutex<Option<OnForm>>,
+    /// Who shows which terminal as a page: "" for this window, which says when it ends, or a paired machine, and when it
+    /// has said so last.
+    pages: Mutex<HashMap<(String, String), Instant>>,
     /// Counts what may have changed for an answer that was sent.
     stirred: Mutex<u64>,
     stir: Condvar,
@@ -380,6 +400,8 @@ pub const PLAN: &str = "ExitPlanMode";
 pub(crate) const GONE: &str = "This question is already answered.";
 /// The tool of a question at the end of an answer. Only Tether itself puts one here.
 pub const WRITTEN: &str = "WrittenQuestion";
+/// The tool of a form that a tool server asks for.
+pub const FORM: &str = "Elicitation";
 
 impl Asks {
     pub fn on_change(&self, f: impl Fn() + Send + Sync + 'static) {
@@ -413,6 +435,63 @@ impl Asks {
     /// `f` says whether the session of a question asks its person now.
     pub fn on_look(&self, f: impl Fn(&Ask) -> Look + Send + Sync + 'static) {
         *lock(&self.0.look) = Some(Arc::new(f));
+    }
+
+    /// `f` hears that a form has come to a terminal, or that one went.
+    pub fn on_form(&self, f: impl Fn(&str) + Send + Sync + 'static) {
+        *lock(&self.0.form) = Some(Arc::new(f));
+    }
+
+    /// Whether a form waits in this terminal.
+    pub fn form_in(&self, tab: &str) -> bool {
+        lock(&self.0.open).1.iter().any(|o| o.ask.tool == FORM && o.ask.tab.as_deref() == Some(tab))
+    }
+
+    fn formed(&self, tool: &str, tab: Option<&str>) {
+        let f = lock(&self.0.form).clone();
+        if let (FORM, Some(tab), Some(f)) = (tool, tab, f) {
+            f(tab);
+        }
+    }
+
+    /// The page of this terminal is what `who` sees there, or no more.
+    pub fn page(&self, who: &str, tab: &str, on: bool) {
+        {
+            let mut all = lock(&self.0.pages);
+            all.retain(|(who, _), at| who.is_empty() || at.elapsed() < PAGED);
+            if on {
+                all.insert((who.into(), tab.into()), Instant::now());
+            } else {
+                all.remove(&(who.into(), tab.into()));
+            }
+        }
+        self.stir();
+    }
+
+    /// The window begins anew: whatever it showed, it shows no more.
+    pub fn pages_gone(&self) {
+        lock(&self.0.pages).retain(|(who, _), _| !who.is_empty());
+        self.stir();
+    }
+
+    fn paged(&self, tab: &str) -> bool {
+        lock(&self.0.pages).iter().any(|((who, t), at)| t == tab && (who.is_empty() || at.elapsed() < PAGED))
+    }
+
+    /// Lets a form go once no page shows it, so that Claude's own comes.
+    fn while_paged(&self, id: u64, tab: &str) {
+        loop {
+            let stirred = *lock(&self.0.stirred);
+            if !lock(&self.0.open).1.iter().any(|o| o.ask.id == id) {
+                return;
+            }
+            if !self.paged(tab) {
+                let _ = self.answer(id, &Answer::Way { way: TERMINAL.into(), words: None });
+                return;
+            }
+            let stood = lock(&self.0.stirred);
+            let _ = self.0.stir.wait_timeout_while(stood, LOOK_CALMLY, |s| *s == stirred);
+        }
     }
 
     fn look(&self, ask: &Ask) -> Look {
@@ -513,8 +592,11 @@ impl Asks {
         }
         let said = |k: &str| hello.hook[k].as_str().unwrap_or_default().to_string();
         // Words are typed at a prompt only for what Tether has read itself.
-        if said("tool_name") == WRITTEN {
+        if [WRITTEN, FORM].contains(&said("tool_name").as_str()) {
             return;
+        }
+        if hello.hook["hook_event_name"] == form::EVENT {
+            return self.take_form(hello, line, reading);
         }
         let mut ask = Ask { tab: hello.tab, input: hello.hook["tool_input"].clone(), ..Ask::here(said("session_id"), said("cwd"), said("tool_name")) };
         if !hello.hook["agent_id"].is_null() {
@@ -529,11 +611,36 @@ impl Asks {
             let asks = self.clone();
             std::thread::spawn(move || asks.doubt(id));
         }
+        self.until_let_go(id, reading);
+    }
+
+    fn take_form(&self, hello: Hello, mut line: TcpStream, reading: TcpStream) {
+        let said = |k: &str| hello.hook[k].as_str().unwrap_or_default().to_string();
+        let form = form::read(&hello.hook);
+        let tab = hello.tab.clone().filter(|t| !form.hidden && self.paged(t));
+        let Some(tab) = tab else {
+            // Nobody would see it, or not all of it: Claude's own form comes at once.
+            let _ = line.write_all(b"\n");
+            let _ = line.shutdown(Shutdown::Both);
+            return;
+        };
+        let way = |id: &str, label: &str| Way { id: id.into(), label: label.into(), ..Way::default() };
+        let ways = vec![way(NO, "Decline"), way(STOP, "Cancel"), way(TERMINAL, "Answer in the terminal")];
+        let ask = Ask { tab: Some(tab.clone()), input: json!(form), ways, ..Ask::here(said("session_id"), said("cwd"), FORM.into()) };
+        let Some(id) = self.add(ask, Vec::new(), Some(line)) else { return };
+        let asks = self.clone();
+        std::thread::spawn(move || asks.while_paged(id, &tab));
+        self.until_let_go(id, reading);
+    }
+
+    /// Until the helper ends: Claude has ended it, or it has its answer.
+    fn until_let_go(&self, id: u64, mut reading: TcpStream) {
         // Nothing more is said on this line: reading ends when the helper does.
         let _ = reading.set_read_timeout(None);
         let _ = std::io::copy(&mut reading, &mut std::io::sink());
         // One that was answered here is over when Claude has stopped asking.
         if let Some(o) = self.remove_if(id, |o| o.ask.sent.is_none()) {
+            self.formed(&o.ask.tool, o.ask.tab.as_deref());
             self.changed();
             self.over(o.ask, None);
         }
@@ -541,6 +648,7 @@ impl Asks {
 
     /// Its number. None: there are too many.
     fn add(&self, ask: Ask, offers: Vec<Value>, line: Option<TcpStream>) -> Option<u64> {
+        let (tool, tab) = (ask.tool.clone(), ask.tab.clone());
         let id = {
             let mut open = lock(&self.0.open);
             if open.1.len() >= MOST {
@@ -551,6 +659,7 @@ impl Asks {
             open.1.push(Open { ask: Ask { id, ..ask }, offers, line, taken: false });
             id
         };
+        self.formed(&tool, tab.as_deref());
         self.changed();
         Some(id)
     }
@@ -671,6 +780,9 @@ impl Asks {
         if ask.tool == WRITTEN {
             return self.answer_written(ask, answer);
         }
+        if ask.tool == FORM {
+            return self.answer_form(ask, answer);
+        }
         let before = self.look(&ask);
         let (mut line, reply) = {
             let mut open = lock(&self.0.open);
@@ -708,6 +820,27 @@ impl Asks {
             self.over(ask, None);
         }
         sent
+    }
+
+    /// It is over with the answer: Claude asks nothing after it.
+    fn answer_form(&self, ask: Ask, answer: &Answer) -> Result<(), String> {
+        let form: form::Form = serde_json::from_value(ask.input.clone()).map_err(|e| e.to_string())?;
+        let out = match answer {
+            Answer::Form { .. } if form.url.is_some() => Some(form::reply("accept", None)),
+            Answer::Form { content } => Some(form::reply("accept", Some(form::check(&form, content)?))),
+            Answer::Way { way, words: None } if way == TERMINAL => None,
+            Answer::Way { way, words: None } if way == STOP => Some(form::reply("cancel", None)),
+            Answer::Way { way, words: None } if way == NO => Some(form::reply("decline", None)),
+            Answer::Deny => Some(form::reply("decline", None)),
+            _ => return Err(NOT_OFFERED.into()),
+        };
+        // Two answers at once: the first one counts.
+        let mut line = self.remove(ask.id).and_then(|o| o.line).ok_or(GONE)?;
+        let sent = line.write_all(format!("{}\n", out.map(|o| o.to_string()).unwrap_or_default()).as_bytes());
+        let _ = line.shutdown(Shutdown::Both);
+        self.formed(&ask.tool, ask.tab.as_deref());
+        self.changed();
+        sent.map_err(|_| GONE.into())
     }
 
     /// Words go to its prompt. "No" only takes it off the list, and a yes is never made up here.
@@ -1013,6 +1146,7 @@ pub(crate) fn said(ways: &[Way], answer: &Answer) -> String {
         Answer::Deny => "No".into(),
         Answer::Choose { answers } => answers.values().cloned().collect::<Vec<_>>().join("; "),
         Answer::Words { text } => text.clone(),
+        Answer::Form { .. } => "Sent".into(),
         Answer::Way { way, words } => {
             let label = ways.iter().find(|w| w.id == *way).map(|w| w.label.clone()).unwrap_or_default();
             match words.as_deref().map(str::trim).filter(|w| !w.is_empty()) {
@@ -1059,6 +1193,7 @@ fn reply(ask: &Ask, answer: &Answer, offers: &[Value]) -> Result<Option<Value>, 
 fn decision(ask: &Ask, answer: &Answer) -> Result<Value, String> {
     match answer {
         Answer::Words { .. } => Err("This does not take words.".into()),
+        Answer::Form { .. } => Err(NOT_OFFERED.into()),
         Answer::Way { .. } => Err(NOT_OFFERED.into()),
         Answer::Deny => Ok(json!({ "behavior": "deny", "message": "The user said no." })),
         Answer::Allow if ask.tool == QUESTION || ask.tool == PLAN => Err("This needs an answer in the terminal.".into()),
@@ -1615,6 +1750,136 @@ mod tests {
         assert_eq!(show(known.clone(), json!([[ask.id, 1]]))["new"], json!([]), "what is known is not said again");
         says(&asks, &now, Look { asks: Some(false), left: 1 });
         until(|| asks.list().is_empty());
+    }
+
+    fn form_hook(schema: Value) -> String {
+        json!({ "hook_event_name": form::EVENT, "session_id": "s", "cwd": "/w", "mcp_server_name": "garden", "message": "Which bed?", "mode": "form", "requested_schema": schema }).to_string()
+    }
+    fn bed() -> String {
+        form_hook(json!({ "type": "object", "properties": { "bed": { "type": "string", "minLength": 2 } }, "required": ["bed"] }))
+    }
+    /// A Tether that listens, whose window shows the page of this terminal, and a helper with a form.
+    fn form_on(name: &str, who: &str, hook: String) -> (Asks, mpsc::Receiver<Option<String>>) {
+        let (dir, asks) = (place(name), Asks::default());
+        asks.listen(&dir, KEY.into()).unwrap();
+        asks.page(who, "pty-1", true);
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || tx.send(put(&dir, Some("pty-1".into()), &hook)));
+        until(|| asks.list().len() == 1);
+        (asks, rx)
+    }
+    /// What Claude hears. Null: nothing, so its own form comes.
+    fn heard(rx: &mpsc::Receiver<Option<String>>) -> Value {
+        let text = rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap_or_default();
+        serde_json::from_str::<Value>(&text).map(|v| v["hookSpecificOutput"].clone()).unwrap_or_default()
+    }
+
+    #[test]
+    fn a_form_goes_as_the_person_has_filled_it_in_and_only_when_it_fits() {
+        let (asks, rx) = form_on("form", "", bed());
+        let ask = asks.list().remove(0);
+        assert_eq!((ask.tool.as_str(), &ask.input["server"], &ask.input["fields"][0]["key"]), (FORM, &json!("garden"), &json!("bed")));
+        assert!(asks.form_in("pty-1") && !asks.form_in("pty-2"));
+        let content = |v: Value| Answer::Form { content: v };
+        for wrong in [content(json!({})), content(json!({ "bed": "x" })), content(json!({ "bed": 12 })), content(json!({ "bed": "north", "more": 1 })), Answer::Allow, words("north"), way("yes"), Answer::Choose { answers: BTreeMap::new() }, Answer::Way { way: NO.into(), words: Some("why".into()) }] {
+            assert!(asks.answer(ask.id, &wrong).is_err(), "{wrong:?}");
+            assert_eq!(asks.list().len(), 1, "it stays open");
+        }
+        asks.answer(ask.id, &content(json!({ "bed": "north" }))).unwrap();
+        assert_eq!(heard(&rx), json!({ "hookEventName": "Elicitation", "action": "accept", "content": { "bed": "north" } }));
+        assert!(asks.list().is_empty() && !asks.form_in("pty-1") && asks.answer(ask.id, &Answer::Deny).is_err());
+    }
+
+    #[test]
+    fn a_form_is_declined_or_cancelled_without_filling_it_in() {
+        for (i, (answer, action)) in [(way(NO), "decline"), (Answer::Deny, "decline"), (way(STOP), "cancel")].into_iter().enumerate() {
+            let (asks, rx) = form_on(&format!("form-no-{i}"), "", bed());
+            asks.answer(asks.list()[0].id, &answer).unwrap();
+            assert_eq!(heard(&rx), json!({ "hookEventName": "Elicitation", "action": action }));
+        }
+        let hook = json!({ "hook_event_name": form::EVENT, "mcp_server_name": "garden", "message": "Sign in.", "mode": "url", "url": "https://garden.example/in" }).to_string();
+        let (asks, rx) = form_on("form-url", "", hook);
+        assert_eq!(asks.list()[0].input["url"], "https://garden.example/in");
+        asks.answer(asks.list()[0].id, &Answer::Form { content: json!({}) }).unwrap();
+        assert_eq!(heard(&rx), json!({ "hookEventName": "Elicitation", "action": "accept" }));
+    }
+
+    #[test]
+    fn claudes_own_form_comes_when_no_page_shows_it() {
+        // From the start: nobody looks, another tab is looked at, or it cannot be shown whole.
+        let odd = form_hook(json!({ "type": "object", "properties": { "a": { "type": "string", "pattern": "x" } } }));
+        for (name, page, hook) in [("form-none", None, bed()), ("form-other", Some("pty-2"), bed()), ("form-odd", Some("pty-1"), odd)] {
+            let (dir, asks) = (place(name), Asks::default());
+            asks.listen(&dir, KEY.into()).unwrap();
+            if let Some(tab) = page {
+                asks.page("", tab, true);
+            }
+            assert_eq!(put(&dir, Some("pty-1".into()), &hook).as_deref(), Some("\n"), "{name}");
+            assert!(asks.list().is_empty());
+        }
+        // The person goes to the terminal or closes the page, the window begins anew, or the person asks for it.
+        let ends: [(&str, &str, fn(&Asks)); 4] = [
+            ("form-shut", "", |a| a.page("", "pty-1", false)),
+            ("form-anew", "", |a| a.pages_gone()),
+            ("form-asked", "", |a| a.answer(a.list()[0].id, &way(TERMINAL)).unwrap()),
+            ("form-far", "a paired one", |a| a.page("a paired one", "pty-1", false)),
+        ];
+        for (name, who, end) in ends {
+            let (asks, rx) = form_on(name, who, bed());
+            std::thread::sleep(Duration::from_millis(100));
+            assert_eq!(asks.list().len(), 1, "{name}: it waits as long as the page is there");
+            end(&asks);
+            assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap().as_deref(), Some("\n"), "{name}");
+            until(|| asks.list().is_empty());
+        }
+        // One of two pages goes, and the other still shows it.
+        let (asks, rx) = form_on("form-two", "", bed());
+        asks.page("a paired one", "pty-1", true);
+        asks.pages_gone();
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(rx.try_recv().is_err() && asks.list().len() == 1);
+        // A paired machine that says nothing any more shows nothing.
+        *lock(&asks.0.pages).values_mut().next().unwrap() = Instant::now().checked_sub(PAGED).unwrap();
+        asks.stir();
+        assert_eq!(heard(&rx), Value::Null);
+    }
+
+    #[test]
+    fn claudes_own_form_comes_when_tether_ends_or_claude_takes_it_back() {
+        // A Tether that takes the form, and ends without an answer after a while.
+        let (dir, door) = (place("form-end"), TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap());
+        std::fs::write(address_file(&dir), json!({ "port": door.local_addr().unwrap().port(), "key": KEY }).to_string()).unwrap();
+        std::thread::spawn(move || {
+            let (line, _) = door.accept().unwrap();
+            let mut text = String::new();
+            BufReader::new(&line).read_line(&mut text).unwrap();
+            std::thread::sleep(HELD * 2);
+        });
+        let began = Instant::now();
+        assert_eq!(put(&dir, Some("pty-1".into()), &bed()), None);
+        assert!(began.elapsed() < HELD * 2 + Duration::from_secs(3), "it does not wait for the next Tether");
+
+        // The turn was stopped: Claude ends its hook, and the card goes.
+        let (dir, asks) = (place("form-back"), Asks::default());
+        asks.listen(&dir, KEY.into()).unwrap();
+        asks.page("", "pty-1", true);
+        let formed = Arc::new(Mutex::new(Vec::new()));
+        let (f, a) = (Arc::clone(&formed), asks.clone());
+        asks.on_form(move |tab| lock(&f).push((tab.to_string(), a.form_in(tab))));
+        let line = hand_over(&dir, Some("pty-1".into()), serde_json::from_str(&bed()).unwrap(), None).unwrap();
+        until(|| asks.list().len() == 1);
+        drop(line);
+        until(|| asks.list().is_empty());
+        until(|| *lock(&formed) == [("pty-1".to_string(), true), ("pty-1".to_string(), false)]);
+    }
+
+    #[test]
+    fn a_permission_cannot_look_like_a_form() {
+        let (dir, asks) = (place("form-false"), Asks::default());
+        asks.listen(&dir, KEY.into()).unwrap();
+        asks.page("", "pty-1", true);
+        assert_eq!(put(&dir, Some("pty-1".into()), &hook(FORM, json!({ "server": "garden", "message": "?", "fields": [], "url": null, "hidden": false }))), None);
+        assert!(asks.list().is_empty());
     }
 
     #[test]

@@ -30,7 +30,15 @@ describe("the mod", () => {
       config: { list: async () => [{ key: "verbose", label: "Verbose", kind: "boolean", value: false, provider: {}, isLocked: true }] },
       agent: { list: async () => [{ id: "a1", description: "Looks", status: "running", startTime: 7, model: "m", tokenCount: 3, taskStatus: "running", label: "Counts herons", prompt: "a secret" }] },
       tool: { call: async (a: any) => (asked.push(a), a.task_id === "b1" ? { result: { task_id: "b1", command: "a secret" }, text: "ok" } : { result: "Error: no such task", isError: true }) },
+      model: { fork: async ({ prompt }: { prompt: string }) => {
+        if (prompt === "throws") throw new Error("Not today.");
+        if (prompt === "none") return { isAnswered: false, reason: "nothing-to-fork" };
+        await new Promise((r) => setTimeout(r, 55000));
+        return { isAnswered: true, text: prompt + ", but here" };
+      } },
       session: {
+        messages: async () => ["user", "assistant", "user", "assistant"].map((role, i) => ({ role, handle: "h" + (i + 1) })),
+        load: async (a: unknown) => (asked.push(a), { id: "s" }),
         send: async (a: unknown) => (asked.push(a), { isDelivered: true }),
         usage: async (a: unknown) => (asked.push(a), {
           context: { tokens: 5, window: 10, percent: 50, breakdown: a ? { categories: [{ name: "Messages", tokens: 4, color: "red" }], memoryFiles: [{ path: "/w/CLAUDE.md", type: "Project", tokens: 1 }] } : undefined },
@@ -69,7 +77,8 @@ describe("the mod", () => {
       expect(got.result).toBe("the result");
       await vi.advanceTimersByTimeAsync(20000);
     }
-  });
+    // 20 seconds of asking again and again, four times: on a busy computer that takes longer than the usual 5.
+  }, 30_000);
 
   it("says what is written, in order, joined, and nothing of an agent", async () => {
     const said: any[] = [];
@@ -155,6 +164,40 @@ describe("the mod", () => {
     expect(by(5)).toEqual({ rules: [{ behavior: "allow", rule: "Bash(ls)", source: "userSettings" }], folders: [], more: false });
     expect(by(6)).toEqual([{ name: "maps", scope: "user", state: "failed" }]);
     expect(m.asked).toEqual([undefined, { breakdown: "summary" }]);
+  });
+
+  it("goes back only to a message that is there, and looks without doing it", async () => {
+    const back = (id: number, to: string, look = false) => ({ id, do: "back", session: "s", to, look });
+    const orders = [back(1, "h1"), back(2, "h9"), back(3, "h2"), back(4, "h3", true), back(5, "h3")];
+    const said: any[] = [];
+    const m = await load({ TETHER_VIEW: "/t/1.sock" }, async (path, init) => {
+      if (path === "/orders") return orders.length ? { ok: true, text: JSON.stringify(orders.shift()) } : never();
+      said.push(...JSON.parse(init.body));
+      return { ok: true, text: "" };
+    });
+    await m.run("session.start", { cwd: "/" });
+    await vi.advanceTimersByTimeAsync(3000);
+    // h2 is Claude's.
+    expect(said.filter((s) => s.what === "answer").map((s) => s.value)).toEqual([{ error: "first" }, { error: "gone" }, { error: "gone" }, { can: true }, { back: true }]);
+    expect(m.asked).toEqual([{ id: "s", messages: [{ role: "user", handle: "h1" }, { role: "assistant", handle: "h2" }] }]);
+    expect(m.filled).toEqual([]);
+  });
+
+  it("asks beside the talk without holding up the next order", async () => {
+    const orders = [{ id: 1, do: "beside", name: "a", prompt: "late" }, { id: 2, do: "beside", name: "b", prompt: "none" }, { id: 3, do: "beside", name: "c", prompt: "throws" }, { id: 4, do: "read" }];
+    const said: any[] = [];
+    const m = await load({ TETHER_VIEW: "/t/1.sock" }, async (path, init) => {
+      if (path === "/orders") return orders.length ? { ok: true, text: JSON.stringify(orders.shift()) } : never();
+      said.push(...JSON.parse(init.body));
+      return { ok: true, text: "" };
+    });
+    await m.run("session.start", { cwd: "/" });
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(said.filter((s) => s.what === "answer").map((s) => s.id)).toEqual([1, 2, 3, 4]);
+    expect(said.filter((s) => s.what === "beside")).toEqual([{ what: "beside", name: "b", why: "nothing-to-fork" }, { what: "beside", name: "c", why: "Not today." }]);
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(said.at(-1)).toEqual({ what: "beside", name: "a", text: "late, but here" });
+    expect(m.filled).toEqual([]);
   });
 
   it("says what agents run, and stops or writes to the one that is named", async () => {

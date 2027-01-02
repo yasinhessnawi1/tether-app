@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::ask::{Answer, Ask, Way, PLAN, TERMINAL, UNREAD, WRITTEN};
+use crate::ask::{Answer, Ask, Way, FORM, PLAN, TERMINAL, UNREAD, WRITTEN};
 use crate::desk::{Desk, Put, HERE};
 use crate::shelf;
 use crate::unseen::visible;
@@ -227,6 +227,7 @@ fn wants(tool: &str) -> String {
         "AskUserQuestion" => "Claude has a question".into(),
         "ExitPlanMode" => "Claude has a plan for you to read".into(),
         WRITTEN => "Claude ended its answer with a question".into(),
+        FORM => "A tool server asks you something".into(),
         t => format!("Claude wants to use {t}"),
     }
 }
@@ -234,6 +235,9 @@ fn wants(tool: &str) -> String {
 /// Everything a yes would allow.
 fn details(ask: &Ask) -> String {
     let i = &ask.input;
+    if let (FORM, Ok(form)) = (ask.tool.as_str(), serde_json::from_value::<crate::form::Form>(i.clone())) {
+        return format!("{}:\n{}\n\nFill it in on the page of the session.", visible(&form.server), crate::form::words(&form));
+    }
     let s = |k: &str| i[k].as_str();
     // What is asked for beside it: running outside the sandbox, for one.
     let more = |shown: &[&str]| -> String {
@@ -552,6 +556,21 @@ fn keep_list<T: Clone + PartialEq + Serialize>(all: &mut Vec<T>, file: &Path, f:
     }
 }
 
+/// What Telegram is asked to tell.
+const NEWS: [&str; 3] = ["message", "edited_message", "callback_query"];
+
+/// What to say of a message that is no answer: the person must not take it for one.
+fn unread(u: &Value) -> Option<&'static str> {
+    if let Some(m) = u["message"].as_object() {
+        // Telegram's own words about the chat are no message of the person.
+        let own = ["text", "pinned_message", "message_auto_delete_timer_changed"].iter().any(|k| m.contains_key(*k));
+        return (!own).then_some("Tether reads only text here, so this went nowhere. Reply to the question with words.");
+    }
+    // A place that is shared moves on by itself.
+    let words = u["edited_message"].as_object().is_some_and(|m| m.contains_key("text") || m.contains_key("caption"));
+    words.then_some("A corrected message is not read. What you wrote first is what counted. If the question is still open, reply to it with a new message.")
+}
+
 impl Bot {
     pub fn new(dir: &Path, desk: Desk, wire: Box<dyn Wire>) -> Bot {
         let file = dir.join("telegram.json");
@@ -681,7 +700,7 @@ impl Bot {
     fn listen(&self, turn: u64) {
         let mut next = 0i64;
         while let Some(set) = self.settings(turn) {
-            let body = json!({ "offset": next, "timeout": POLL, "allowed_updates": ["message", "callback_query"] });
+            let body = json!({ "offset": next, "timeout": POLL, "allowed_updates": NEWS });
             let got = self.0.wire.call(&set.token, "getUpdates", &body, POLL);
             let problem = got.as_ref().err().map(|no| no.why.clone());
             {
@@ -712,6 +731,13 @@ impl Bot {
 
     fn update(&self, turn: u64, u: &Value) {
         let Some(set) = self.settings(turn) else { return };
+        if let Some(why) = unread(u) {
+            let of = if u["message"].is_object() { &u["message"] } else { &u["edited_message"] };
+            if set.person.is_some_and(|id| of["from"]["id"].as_i64() == Some(id) && of["chat"]["id"].as_i64() == Some(id)) {
+                self.say(&set, why);
+            }
+            return;
+        }
         if let Some(text) = u["message"]["text"].as_str() {
             let (from, chat) = (&u["message"]["from"], &u["message"]["chat"]);
             // A group would let others read along.
@@ -1433,6 +1459,26 @@ mod tests {
         bot.update(turn, &tap(6, &yes));
         bot.update(turn, &tap(5, &format!("00000000 {}", yes.split_once(' ').unwrap().1)));
         assert_eq!(asks.list().len(), 1, "a stranger, and a button of an earlier run");
+        // A picture, a voice message or a corrected one is no answer, and the person hears it.
+        let mut other = message(5, 5, "");
+        let words = other["message"].as_object_mut().unwrap();
+        words.remove("text");
+        words.insert("photo".into(), json!([{ "file_id": "p" }]));
+        words.insert("caption".into(), json!("yes"));
+        let n = fake.count("sendMessage");
+        bot.update(turn, &other);
+        assert_eq!(fake.count("sendMessage"), n + 1);
+        assert!(fake.last("sendMessage")["text"].as_str().unwrap().contains("only text"));
+        let corrected = |from: i64, chat: i64| json!({ "update_id": 3, "edited_message": message(from, chat, "no")["message"] });
+        bot.update(turn, &corrected(5, 5));
+        assert!(fake.last("sendMessage")["text"].as_str().unwrap().contains("corrected message is not read"));
+        let n = fake.count("sendMessage");
+        bot.update(turn, &corrected(6, 6));
+        bot.update(turn, &corrected(5, -9));
+        bot.update(turn, &json!({ "message": { "from": { "id": 5 }, "chat": { "id": 5 }, "pinned_message": {} } }));
+        bot.update(turn, &json!({ "edited_message": { "from": { "id": 5 }, "chat": { "id": 5 }, "location": {} } }));
+        assert_eq!((fake.count("sendMessage"), asks.list().len()), (n, 1), "a stranger, a group, and what is no message");
+        assert!(NEWS.contains(&"edited_message"));
         bot.update(turn, &tap(5, &yes));
         assert!(first.join().unwrap().unwrap().contains(r#""behavior":"allow""#));
         assert_eq!(fake.last("editMessageText")["text"], "You said: Allow once");

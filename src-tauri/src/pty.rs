@@ -232,6 +232,8 @@ struct Line {
     waits: bool,
     /// What it said last about itself, seen by the person or not. None: nothing yet.
     state: Option<State>,
+    /// The form of a tool server waits for the person. Claude itself says that it works, all the while.
+    form: bool,
     /// Something was typed or put there that no Enter has sent: a draft may stand there, or a
     /// menu may be open.
     touched: bool,
@@ -295,6 +297,9 @@ impl Line {
     fn turn(&self) -> Option<Doing> {
         if self.ended.is_some() {
             return Some(Doing::Ended);
+        }
+        if self.form {
+            return Some(Doing::Asks);
         }
         match self.state {
             Some(State::Idle) => Some(Doing::Rests),
@@ -1730,10 +1735,12 @@ impl PtyManager {
         let map = lock(&self.inner.entries);
         let Some(e) = map.get(id) else { return };
         let mut l = lock(&e.line);
+        // Said before the queue closes: whoever empties that would take it for the end of the program, and
+        // nobody would find the terminal again.
+        page.0.replace();
         if l.out.as_ref().is_some_and(|(_, flow)| Arc::ptr_eq(flow, &page.0)) {
             l.out = None;
         }
-        page.0.replace();
     }
 
     /// The page is gone. Its programs run on, and the next page can attach to them. An open
@@ -2002,6 +2009,13 @@ impl PtyManager {
         Ok(())
     }
 
+    /// Whether the person looks at this terminal now. Only one on another machine wants to know.
+    pub fn say_looks(&self, id: &str, on: bool) {
+        if let (true, Ok(far)) = (is_far(id), self.far()) {
+            far.look(id, on);
+        }
+    }
+
     /// The page has written `bytes` of this PTY's output to its terminal, or
     /// dropped them. A PTY that is already gone needs no acknowledgement.
     pub fn ack(&self, id: &str, bytes: u64) {
@@ -2160,6 +2174,12 @@ impl PtyManager {
             Some(words) => self.send_for_person(id, words, keys),
             None => self.write(id, keys),
         }.map_err(|_| No::Ended)
+    }
+
+    /// It is at its prompt, asks nothing, and nothing runs beside it. For what is no key and still must not come in between.
+    pub(crate) fn rests(&self, id: &str) -> Result<(), No> {
+        self.look_now(id, true);
+        may(Way::Mode, Step::Go, &self.sees(id, false, false, true).ok_or(No::Ended)?).map(|_| ())
     }
 
     /// What runs beside its prompt, looked at now, for whoever wants to press a key that a question could take.
@@ -2473,6 +2493,27 @@ impl PtyManager {
     fn look_after_asks(&self) {
         let terminals = Arc::downgrade(&self.inner);
         self.inner.asks.on_look(move |ask| terminals.upgrade().map_or(Default::default(), |inner| PtyManager { inner }.look(ask)));
+        let terminals = Arc::downgrade(&self.inner);
+        self.inner.asks.on_form(move |tab| {
+            if let Some(inner) = terminals.upgrade() {
+                PtyManager { inner }.formed(tab);
+            }
+        });
+    }
+
+    /// A form came or went in this terminal. While it is there, no key goes in.
+    fn formed(&self, id: &str) {
+        let Some(line) = lock(&self.inner.entries).get(id).map(|e| Arc::clone(&e.line)) else { return };
+        {
+            let mut l = lock(&line);
+            let before = l.turn();
+            // Asked under this lock: of two that come at once, the last one here is right.
+            l.form = self.inner.asks.form_in(id);
+            if l.turn() != before {
+                l.since = Some(Instant::now());
+            }
+        }
+        self.look_now(id, false);
     }
 
     /// Whether the session of a question asks its person now, by its terminal and by Claude's own file.
@@ -2769,6 +2810,12 @@ mod commands {
     #[tauri::command]
     pub async fn pty_seen(state: tauri::State<'_, PtyManager>, id: String) -> Result<(), String> {
         state.seen(&id);
+        Ok(())
+    }
+
+    #[tauri::command]
+    pub async fn pty_look(state: tauri::State<'_, PtyManager>, id: String, on: bool) -> Result<(), String> {
+        state.say_looks(&id, on);
         Ok(())
     }
 
@@ -3328,8 +3375,15 @@ mod tests {
         };
         let keys = |id: &str| {
             mgr.write(id, b"................").unwrap();
-            std::thread::sleep(Duration::from_millis(300));
-            String::from_utf8_lossy(&lock(&lock(&mgr.inner.entries)[id].line).history.replay()).split_whitespace().collect::<String>()
+            // Only `od` writes them apart, after all that came before them. It takes its time on a busy machine.
+            let end = Instant::now() + Duration::from_secs(10);
+            loop {
+                let shown = String::from_utf8_lossy(&lock(&lock(&mgr.inner.entries)[id].line).history.replay()).into_owned();
+                if shown.contains(".   .   .") || Instant::now() > end {
+                    return shown.split_whitespace().collect::<String>();
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
         };
         const NEW: &str = "2.1.358";
         const OLD: &str = "2.0.1";
@@ -3464,6 +3518,37 @@ mod tests {
         for r in [&mut r, &mut r2] {
             r.pump(Duration::from_millis(300), true, |r| r.text().contains("bad-"));
             assert!(!r.text().contains("bad-"), "nobody pressed Enter: {:?}", r.text());
+        }
+    }
+
+    #[test]
+    fn no_key_goes_in_while_a_form_waits() {
+        let says = |state: &str| format!("printf '\\033]7501;state={state}\\007'");
+        for (state, was) in [("working", Doing::Works), ("idle", Doing::Rests)] {
+            let mut r = Run::start(&format!("stty -echo; {}; echo up; read a; echo \"bad-$a\"", says(state)));
+            r.pump(Duration::from_secs(5), true, |r| r.text().contains("up"));
+            assert_eq!(r.mgr.doing(&r.id), Some(was));
+            let dir = std::env::temp_dir().join(format!("tether-form-{state}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            r.mgr.asks().listen(&dir, "k".into()).unwrap();
+            r.mgr.look_after_asks();
+            r.mgr.asks().page("", &r.id, true);
+            let (d, id) = (dir.clone(), r.id.clone());
+            let hook = r#"{"hook_event_name":"Elicitation","mcp_server_name":"garden","message":"?","mode":"form","requested_schema":{"type":"object","properties":{}}}"#;
+            let helper = std::thread::spawn(move || crate::ask::put(&d, Some(id), hook));
+            let is = |d: Doing| (0..200).any(|_| { std::thread::sleep(Duration::from_millis(10)); r.mgr.doing(&r.id) == Some(d) });
+            assert!(is(Doing::Asks), "{state}");
+            assert!(!r.mgr.nudge(&r.id, "news") && r.mgr.escape(&r.id).is_err() && r.mgr.hand(&r.id, "words").is_err());
+            assert_eq!(r.mgr.say(&r.id, "go on").ok().filter(|sent| *sent), None);
+            for (way, step) in [(Way::Itself, Step::Go), (Way::Said, Step::Put), (Way::Message, Step::Go), (Way::Mode, Step::Go), (Way::Digit(0), Step::Go), (Way::Voice, Step::Go), (Way::Stop, Step::Go), (Way::Now, Step::Go), (Way::Clear, Step::Go)] {
+                assert_eq!(may(way, step, &r.mgr.sees(&r.id, true, false, true).unwrap()), Err(No::Asks), "{way:?}");
+            }
+            r.mgr.asks().page("", &r.id, false);
+            assert_eq!(helper.join().unwrap().as_deref(), Some("\n"));
+            assert!(is(was), "{state}: as before");
+            r.pump(Duration::from_millis(300), true, |r| r.text().contains("bad-"));
+            assert!(!r.text().contains("bad-"), "{:?}", r.text());
+            let _ = std::fs::remove_dir_all(&dir);
         }
     }
 
@@ -4300,6 +4385,44 @@ mod tests {
         assert!(wait_gone(pid, Duration::from_secs(5)));
     }
 
+    /// The line of a paired machine breaks just as the sender looks whether anybody is there.
+    #[cfg(unix)]
+    #[test]
+    fn a_page_that_goes_never_takes_the_terminal_with_it() {
+        let mgr = PtyManager::default();
+        let mut cmd = CommandBuilder::new("/bin/cat");
+        cmd.env_clear();
+        cmd.cwd("/");
+        let (id, _) = mgr.spawn(cmd, size(80, 24), String::new(), Box::new(|_| {}), mgr.inner.epoch.load(Ordering::SeqCst)).unwrap();
+        for n in 0..10 {
+            // Its sender has shown what there was, and waits here.
+            let (shown, waits) = mpsc::channel();
+            let (go, goes) = mpsc::channel::<()>();
+            let goes = Mutex::new(goes);
+            let page = mgr
+                .attach_page(&id, Box::new(move |e| {
+                    if matches!(e, PtyEvent::Runs { .. }) {
+                        let _ = shown.send(());
+                        let _ = lock(&goes).recv();
+                    }
+                }))
+                .unwrap_or_else(|e| panic!("after {n} pages: {e}"));
+            waits.recv_timeout(Duration::from_secs(10)).unwrap();
+            // It comes to ask whether the page is still there, and only then the page goes. Both wait for this.
+            let held = lock(&page.0.state);
+            go.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+            std::thread::scope(|s| {
+                s.spawn(|| mgr.leave(&id, &page));
+                std::thread::sleep(Duration::from_millis(20));
+                drop(held);
+            });
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(mgr.live_here(), [id]);
+        mgr.kill_all();
+    }
+
     #[test]
     fn kill_all_ends_every_tab() {
         let mgr = PtyManager::default();
@@ -4426,8 +4549,12 @@ mod windows_tests {
 
     impl Run {
         fn start(line: &str) -> Run {
-            let mut cmd = CommandBuilder::new("cmd.exe");
-            cmd.args(["/d", "/q", "/c", line]);
+            Run::of("cmd.exe", &["/d", "/q", "/c", line])
+        }
+
+        fn of(program: &str, args: &[&str]) -> Run {
+            let mut cmd = CommandBuilder::new(program);
+            cmd.args(args);
             cmd.env_clear();
             for (k, v) in util::base_env() {
                 cmd.env(k, v);
@@ -4579,6 +4706,51 @@ mod windows_tests {
         // Closing the tab ends what runs in it.
         run.mgr.kill(&run.id).unwrap();
         assert!(gone(pid));
+    }
+
+    /// Whether Ctrl+C counts belongs to the whole process, and a program takes it over as it starts. So one test
+    /// must not switch it off while the other one starts its program.
+    fn without_ctrl_c() -> MutexGuard<'static, ()> {
+        static ALONE: Mutex<()> = Mutex::new(());
+        let alone = lock(&ALONE);
+        // SAFETY: only takes numbers. As in a program that `os::spawn_free` has started.
+        unsafe { windows_sys::Win32::System::Console::SetConsoleCtrlHandler(None, 1) };
+        alone
+    }
+
+    #[test]
+    fn ctrl_c_stops_a_program_also_in_a_tether_that_was_started_without_it() {
+        let _alone = without_ctrl_c();
+        let mut run = Run::start("ping -n 60 127.0.0.1");
+        run.pump(20, |r| r.text().contains("TTL="));
+        assert!(run.text().contains("TTL="), "{:?}", run.text());
+        run.mgr.write(&run.id, b"\x03").unwrap();
+        run.pump(20, |_| false);
+        assert!(run.exit.is_some(), "it goes on: {:?}", run.text());
+    }
+
+    #[test]
+    fn ctrl_c_stops_what_a_shell_runs_and_what_that_runs_and_the_shell_stays() {
+        let _alone = without_ctrl_c();
+        let mut run = Run::of("powershell.exe", &["-NoLogo", "-NoProfile"]);
+        run.pump(60, |r| r.text().contains("PS "));
+        for (n, line) in ["ping -n 60 127.0.0.1", "cmd /d /c cmd /d /c ping -n 60 127.0.0.1"].into_iter().enumerate() {
+            let from = run.text().len();
+            run.mgr.write(&run.id, format!("{line}\r").as_bytes()).unwrap();
+            run.pump(30, |r| r.text()[from..].contains("TTL="));
+            assert!(run.text()[from..].contains("TTL="), "{line} did not start: {:?}", run.text());
+            let at = run.text().len();
+            run.mgr.write(&run.id, b"\x03").unwrap();
+            // What is typed before its prompt is back, a shell of Windows throws away with the rest.
+            run.pump(20, |r| r.text()[at..].contains("PS "));
+            assert!(run.text()[at..].contains("PS "), "{line} goes on: {:?}", run.text());
+            // As a sum: what is typed is on the screen too.
+            run.mgr.write(&run.id, format!("echo stands-$({n}+40)-\r").as_bytes()).unwrap();
+            let want = format!("stands-{}-", n + 40);
+            run.pump(20, |r| r.text().contains(&want));
+            assert!(run.exit.is_none() && run.text().contains(&want), "{line}: {:?}, {:?}", run.exit, run.text());
+        }
+        run.mgr.kill(&run.id).unwrap();
     }
 
     #[test]

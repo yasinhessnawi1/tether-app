@@ -4,7 +4,7 @@ import map from "../../compat/claude-code.json";
 import { isPlain, seen, visible } from "../unseen";
 import type { Row } from "./pure";
 
-export type ListName = "commands" | "config" | "now" | "usage" | "rules" | "servers" | "history" | "history all" | "work" | "plugins" | "plugins offered";
+export type ListName = "commands" | "config" | "now" | "usage" | "rules" | "servers" | "history" | "history all" | "work" | "plugins" | "plugins offered" | "diff";
 
 type Obj = Record<string, unknown>;
 const obj = (v: unknown): Obj => (v && typeof v === "object" && !Array.isArray(v) ? (v as Obj) : {});
@@ -15,7 +15,7 @@ const num = (v: unknown): number | null => (typeof v === "number" && Number.isFi
 
 // ---------------------------------------------------------------- commands
 
-interface Entry { id: string; way: string; bare?: string; to?: string; as?: string }
+interface Entry { id: string; way: string; bare?: string; to?: string; as?: string; /** what stands behind it goes along to the page's own */ words?: boolean }
 const known = new Map((map.entries as Entry[]).filter((e) => e.id.startsWith("command:/")).map((e) => [e.id.slice(8), e]));
 
 export interface Command {
@@ -34,7 +34,7 @@ const wayOf = (e: Entry): Command["way"] => (e.way === "view" || e.bare === "vie
 
 /** Without a list from Claude: those that Tether knows, by name alone. */
 export function commandsOf(raw: unknown): Command[] {
-  const here = (e: Entry, name: string, about = ""): Command => ({ name, about, own: true, way: wayOf(e), words: e.bare === "terminal" });
+  const here = (e: Entry, name: string, about = ""): Command => ({ name, about, own: true, way: wayOf(e), words: e.bare === "terminal" || !!e.words });
   if (!Array.isArray(raw)) return [...known].filter(([, e]) => e.way !== "gone" && !e.as).map(([name, e]) => here(e, name));
   const out = new Map<string, Command>();
   for (const c of list(raw)) {
@@ -59,14 +59,13 @@ const nameOf = (text: string): [string, string] => {
 export function ownWay(text: string): string | null {
   const [name, words] = nameOf(text);
   const e = known.get(name);
-  if (!e || words) return null;
+  if (!e || (words && !e.words)) return null;
   return e.way === "view" || e.bare === "view" ? (e.to ?? null) : e.way === "terminal" ? "stay" : null;
 }
 
 const ACCOUNT = "It is about your account or a sign-in. Tether never sees those.";
 const REACH = "It changes what Claude may reach, so Claude Code itself asks you there.";
 const ENDS = "It ends or replaces what runs in this terminal.";
-const LATER = "This page cannot do it yet.";
 const SCREEN = "It is about the terminal itself.";
 const REPORT = "It sends a report to Anthropic. You see there what goes along.";
 const STAYS: Record<string, string> = {
@@ -74,7 +73,6 @@ const STAYS: Record<string, string> = {
   "/sandbox": REACH, "/chrome": REACH, "/ide": REACH, "/remote-control": REACH, "/remote-env": REACH, "/access": REACH,
   "/background": ENDS, "/desktop": ENDS, "/teleport": ENDS, "/restart": ENDS, "/stop": ENDS,
   "/exit": "It ends this session. Closing its tab does the same.", "/resume": "It puts another conversation in the place of this one. Your other sessions are also in the sidebar, and open in tabs of their own.",
-  "/rewind": LATER, "/btw": LATER, "/diff": LATER,
   "/voice": "It turns Claude's voice on or off, for all your sessions of this account. To speak from here, hold Speak at the box.",
   "/voice call": "You talk with Claude out loud there. Claude Code says there what it needs and what it costs.",
   "/tui": SCREEN, "/scroll-speed": SCREEN, "/keybindings": SCREEN, "/feedback": REPORT, "/bug": REPORT,
@@ -112,6 +110,9 @@ export const atOnce = (text: string): boolean => {
   const e = known.get(name) as (Entry & { now?: boolean }) | undefined;
   return !!e?.now && !!words;
 };
+
+/** What stands behind a command. */
+export const wordsOf = (text: string): string => nameOf(text)[1];
 
 // ---------------------------------------------------------------- the word that is being written
 
@@ -329,6 +330,9 @@ export function rulesOf(raw: unknown): Rules {
 }
 const SOURCES: Record<string, string> = { userSettings: "your settings", projectSettings: "the project", localSettings: "this folder, only for you", policySettings: "your organisation", flagSettings: "how it was started", cliArg: "how it was started", session: "this session", command: "a command" };
 const sourceName = (s: string): string => SOURCES[s] ?? s;
+
+/** Going through what was said takes the place of what is in the box only when that is empty, or the one shown last. */
+export const mayWalk = (box: string, past: readonly Said[], at: number): boolean => !box || (at >= 0 && box === seen(past[at]?.text ?? ""));
 
 export interface Said { text: string; at: number; folder: string }
 export const saidOf = (raw: unknown): Said[] => list(raw).flatMap((s) => (typeof s.text === "string" && s.text.trim() ? [{ text: s.text, at: num(s.at) ?? 0, folder: typeof s.folder === "string" ? s.folder : "" }] : []));

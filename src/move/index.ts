@@ -4,7 +4,7 @@ import { h } from "../dom";
 import { errText, openModal } from "../sessions/modal";
 import { HERE } from "../platform";
 import { asNow } from "../ui/who";
-import { beforeLine, leftLine, onShelf, proposed, replacedLine, shelfLine } from "./pure";
+import { beforeLine, brokeLine, leftLine, onShelf, proposed, replacedLine, shelfLine } from "./pure";
 
 /** Lays out the files that the last move into this session's folder replaced, and shows them. */
 export async function showBefore(ctx: AppCtx, s: SessionInfo): Promise<void> {
@@ -77,7 +77,7 @@ export async function openMove(ctx: AppCtx, s: SessionInfo, to: Machine, moved: 
       .catch((err: unknown) => {
         state.textContent = errText(err);
         // the dialog may have been closed meanwhile
-        if (!form.isConnected) ctx.toast("The session was not moved: " + errText(err), "error");
+        if (!form.isConnected) ctx.toast(brokeLine(s.title, to.label, errText(err)), "error");
       })
       .finally(() => {
         busy = start.disabled = false;

@@ -61,6 +61,11 @@ export class Around {
     this.timer = window.setTimeout(() => ((this.timer = 0), this.draw()), DRAW_MS);
   }
 
+  /** At once: a card has come or gone, and its buttons should not move once more for these lines. */
+  now(): void {
+    this.draw();
+  }
+
   end(): void {
     this.off.dispose();
     window.clearTimeout(this.timer);
@@ -83,7 +88,8 @@ export class Around {
   private draw(): void {
     if (!this.hands.front()) return;
     const s = this.read();
-    const below = (s?.below ?? []).filter((l) => !this.hands.speaks() || !SPEAKS.test(textOf(l)));
+    // The card needs the room, and it is there before the state says that Claude asks.
+    const below = (this.hands.asked() ? [] : (s?.below ?? [])).filter((l) => !this.hands.speaks() || !SPEAKS.test(textOf(l)));
     const free = !this.going && !this.hands.asked();
     const f = this.facts;
     // As `send::resting` has it, which decides.

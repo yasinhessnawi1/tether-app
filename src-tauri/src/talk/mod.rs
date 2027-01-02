@@ -5,9 +5,13 @@
 //! terminal, when the person has pressed for it. Every session of this machine has a page, whenever it began. A session that began while this was on has a mod that
 //! passes on what Claude writes while it is written (`door`); any other goes by its transcript.
 
+pub mod back;
+pub mod beside;
+pub mod diff;
 pub mod door;
 pub mod far;
 pub(crate) mod keys;
+pub mod left;
 pub mod lists;
 pub mod map;
 pub mod plugins;
@@ -625,6 +629,9 @@ impl Views {
         if what == "plugins" || what == "plugins offered" {
             return plugins::list(&plugins::Here { account: account(ptys, tab), cwd: its.cwd }, what != "plugins");
         }
+        if what == "diff" {
+            return diff::list(&its.cwd);
+        }
         lists::list(ptys, tab, &file, &its.cwd, what)
     }
 
@@ -633,6 +640,15 @@ impl Views {
         let file = self.its_file(ptys, who, tab)?.ok_or("Claude is still starting.")?;
         let its = std::fs::read_to_string(&file).ok().and_then(|t| file_of(&t)).ok_or("Claude is still starting.")?;
         plugins::change(&plugins::Here { account: account(ptys, tab), cwd: its.cwd }, change)
+    }
+
+    /// Going back to an earlier message, for the person who has pressed for it, see `back`.
+    pub fn back_for(&self, ptys: &PtyManager, who: &str, tab: &str, act: &back::Act) -> Result<Value, String> {
+        let file = self.its_file(ptys, who, tab)?.ok_or("Claude is still starting.")?;
+        let its = std::fs::read_to_string(&file).ok().and_then(|t| file_of(&t)).ok_or("Claude is still starting.")?;
+        let script = find_transcript(&file, &its).ok_or("Nothing was said in this session yet.")?;
+        let rests = || ptys.rests(tab).map_err(|why| if why == crate::gate::No::Beside { back::BESIDE.to_string() } else { why.words().to_string() });
+        back::act(&back::Session { here: plugins::Here { account: account(ptys, tab), cwd: its.cwd }, id: its.session, tab, script, doors: ptys.doors(), rests: &rests }, act)
     }
 
     fn work<T>(&self, ptys: &PtyManager, who: &str, tab: &str, f: impl FnOnce(work::Here, &Mutex<work::Scan>) -> Result<T, String>) -> Result<T, String> {
@@ -674,8 +690,20 @@ impl Views {
         let _turn = ptys.turn(tab).ok_or("This session has ended.")?.ok_or("Something is just being said to this session. Try it again.")?;
         ptys.look_if_unclear(tab);
         let mut seen = View::default().look(ptys.pid(tab), ptys.doing(tab));
-        seen.facts.background |= ptys.beside(tab) == Some(true);
+        // Claude's own file follows its terminal a moment later. Until then nobody knows whether something still runs.
+        let end = Instant::now() + FOLLOWS;
+        let beside = loop {
+            let beside = ptys.beside(tab);
+            if beside.is_some() || !matches!(seen.facts.state, State::Prompt | State::Failed) || Instant::now() >= end {
+                break beside;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        seen.facts.background |= beside == Some(true);
         let session = may_restart(&seen.facts, seen.rows.is_empty())?;
+        if beside.is_none() {
+            return Err("Claude does not say whether something still runs in this session. Try it again in a moment.".into());
+        }
         if !ptys.leavable(tab, false) {
             return Err("Something may stand in Claude's own box, and would be lost. Send it or delete it in the terminal first.".into());
         }
@@ -708,6 +736,9 @@ impl Views {
         }
     }
 }
+
+/// So long a restart waits for what Claude writes down of itself.
+const FOLLOWS: Duration = Duration::from_secs(2);
 
 /// In the description of a tab: its program was exchanged for its page, and for nothing else.
 pub const RESTARTED: &str = "restarted";
@@ -905,6 +936,22 @@ pub mod commands {
         .await
     }
 
+    /// Only the page of a session calls it, when the person has pressed there.
+    #[tauri::command]
+    pub async fn talk_back(ptys: Kept<'_, PtyManager>, views: Kept<'_, Arc<Views>>, far: Kept<'_, Arc<Far>>, tab: String, act: back::Act) -> Result<Value, String> {
+        let (p, v, f) = (ptys.inner().clone(), views.inner().clone(), far.inner().clone());
+        away(move || {
+            if !is_on() {
+                Err(OFF.into())
+            } else if is_far(&tab) {
+                f.slow(&p, &tab, |tab| Step::Back { tab, act })
+            } else {
+                v.back_for(&p, "", &tab, &act)
+            }
+        })
+        .await
+    }
+
     #[tauri::command]
     pub async fn talk_mode(ptys: Kept<'_, PtyManager>, views: Kept<'_, Arc<Views>>, far: Kept<'_, Arc<Far>>, tab: String, mode: String) -> Result<Value, String> {
         let (p, v, f) = (ptys.inner().clone(), views.inner().clone(), far.inner().clone());
@@ -930,6 +977,48 @@ pub mod commands {
                 f.more(&p, &tab, |tab| Step::Digit { tab, digit, at })
             } else {
                 plain(v.digit_for(&p, "", &tab, digit, at))
+            }
+        })
+        .await
+    }
+
+    /// A question beside the talk, see `beside`. Without one: the answer to `id`, or null when it has not come yet.
+    #[tauri::command]
+    pub async fn talk_beside(ptys: Kept<'_, PtyManager>, far: Kept<'_, Arc<Far>>, tab: String, id: String, question: Option<String>) -> Result<Value, String> {
+        let (p, f) = (ptys.inner().clone(), far.inner().clone());
+        away(move || {
+            if !is_on() {
+                Err(OFF.into())
+            } else if is_far(&tab) {
+                f.more(&p, &tab, |tab| Step::Beside { tab, id, question })
+            } else {
+                beside::step(p.doors(), &tab, &id, question.as_deref())
+            }
+        })
+        .await
+    }
+
+    /// What was written in tabs that are gone.
+    #[tauri::command]
+    pub async fn talk_left() -> Result<Value, String> {
+        away(|| Ok(left::read(&crate::machines::config_dir()))).await
+    }
+
+    #[tauri::command]
+    pub async fn talk_leave(all: Value) -> Result<(), String> {
+        away(move || left::write(&crate::machines::config_dir(), &all)).await
+    }
+
+    /// Whether the person sees the page of this session: only then a form of a tool server stands on it.
+    #[tauri::command]
+    pub async fn talk_forms(ptys: Kept<'_, PtyManager>, far: Kept<'_, Arc<Far>>, tab: String, on: bool) -> Result<(), String> {
+        let (p, f) = (ptys.inner().clone(), far.inner().clone());
+        away(move || {
+            if is_far(&tab) {
+                f.more(&p, &tab, |tab| Step::Forms { tab, on }).map(|_| ())
+            } else {
+                p.asks().page("", &tab, on);
+                Ok(())
             }
         })
         .await

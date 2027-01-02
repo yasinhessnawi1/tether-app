@@ -4,7 +4,7 @@ One light window for all your Claude Code sessions: every account, every compute
 terminals, files and pages.
 
 - **Every session in one list**, by account or project, across all your Claude accounts and computers. A click opens it in a real terminal, with the right account and folder.
-- **A session as a page**, if you like that better than a terminal: right-click its tab or its row, "Show as page". What was said, the work folded to one line, questions as cards and a box to write in, for sessions that run already too, and for those on your paired computers. The terminal stays behind it, one key away (`⌘J`, elsewhere `Ctrl+Shift+J`).
+- **A session as a page**, if you like that better than a terminal: right-click its tab or its row, "Show as page". What was said, the work folded to one line, questions as cards, what was changed by file and line, and a box to write in, for sessions that run already too, and for those on your paired computers. The terminal stays behind it, one key away (`⌘J`, elsewhere `Ctrl+Shift+J`).
 - **Sessions outlive the window.** Quit or update Tether, and they run on.
 - **Your other computers and servers**: pair them with a code, and their sessions open like your own.
 - **Files beside the session**: Markdown (also saved as a PDF), code, tables, notebooks, JSON, pictures, sound, film, PDF, and the text of Word files. Nothing in a file runs or loads from the web before you say so.
@@ -156,7 +156,8 @@ the terminals that Tether runs, tells the paired machines, and deletes Tether an
 A newer version installed over an older one keeps everything.
 
 Linux, and the version without a window: `tether uninstall`. It asks first, also signs out the accounts you signed in
-through Tether (`--keep-logins` leaves them), and deletes what moves replaced.
+through Tether (`--keep-logins` leaves them), and deletes what moves replaced. What Tether's window kept, such as drafts
+and sign-ins on web pages, stays: it says where.
 
 ## Build
 
