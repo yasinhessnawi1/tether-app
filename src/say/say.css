@@ -1,7 +1,12 @@
 .say-under { display: flex; gap: 4px; height: calc(2rem * var(--text-scale, 1)); margin: -4px 0 0 -0.8rem; opacity: 0; user-select: none; }
 .say-under .tk-quiet, .say-marked .tk-quiet { padding: 0 0.8rem; font-size: calc(1.2rem * var(--text-scale, 1)); white-space: nowrap; }
 :hover > .say-under, .say-under:focus-within, .say-under:has([data-reads]) { opacity: 1; }
-.tk-said > .say-under { margin-top: 0.6rem; white-space: normal; }
+/* Under a message of the person they stand below its ground, in the room before the next one. */
+.tk-said:has(> .say-under) { position: relative; isolation: isolate; margin-bottom: 0; padding-bottom: 0; background: none; box-shadow: none; }
+.tk-said:has(> .say-under)::before { content: ""; position: absolute; z-index: -1; inset: 0 0 calc(2rem * var(--text-scale, 1) + 2px); border-radius: 8px; background: var(--bg-raised); }
+.psn-turn.is-unknown > .tk-said:has(> .say-under) { box-shadow: none; }
+.psn-turn.is-unknown > .tk-said:has(> .say-under)::before { box-shadow: inset 2px 0 0 var(--danger); }
+.tk-said > .say-under { clear: both; margin-top: calc(1rem + 2px); white-space: normal; }
 @media (hover: none) { .say-under { opacity: 1; } }
 .say-marked { position: fixed; z-index: 40; display: flex; gap: 2px; padding: 3px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-raised); box-shadow: var(--shadow); user-select: none; }
 .say-marked[hidden] { display: none; }

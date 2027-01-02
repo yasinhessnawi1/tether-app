@@ -2307,6 +2307,10 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       its(claudes, "Read aloud");
       // Words that are marked get the same ones.
       mine.scrollIntoView({ block: "center" });
+      await sleep(60);
+      const ground = mine.getBoundingClientRect().height - parseFloat(getComputedStyle(mine, "::before").height);
+      const row = mine.querySelector(".say-under")!.getBoundingClientRect().height;
+      if (!(ground >= row)) throw new Error(`the buttons stand in the message: ${Math.round(ground)} below it, ${Math.round(row)} high`);
       const walk = document.createTreeWalker(mine, NodeFilter.SHOW_TEXT, (n) => (n.parentElement!.closest("time, button, .say-quote") || (n.textContent ?? "").trim().length < 8 ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT));
       const node = walk.nextNode();
       if (!node) throw new Error("no words to mark in " + gist(mine.textContent ?? ""));

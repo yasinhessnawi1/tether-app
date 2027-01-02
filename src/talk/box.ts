@@ -219,7 +219,7 @@ export class Box {
   }
 
   private small(label: string, title: string, run: () => void): HTMLElement {
-    const b = h("button", { class: "tk-quiet", type: "button", title, "data-agent": "never" }, label);
+    const b = h("button", { class: "tk-quiet", type: "button", title, "aria-label": label === "×" ? title : undefined, "data-agent": "never" }, label);
     b.addEventListener("click", () => (this.focus(), run()));
     return b;
   }
