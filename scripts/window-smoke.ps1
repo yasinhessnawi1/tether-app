@@ -55,6 +55,8 @@ $beside += Start-Process pwsh -ArgumentList '-NoProfile', '-File', "$PSScriptRoo
 $job = Start-ThreadJob $shot -ArgumentList $out
 
 $script:bad = 0
+# What cannot be looked at here; each says its reason in the log. Any other check that is left out is a failure.
+$may = 'terminal takes status', 'limit ends', 'a program hears of the theme', 'the one to talk to, awake', 'the agents', 'the notch', 'the notch on the screen'
 function Run-Window($name, $checks, $more) {
   Write-Host "--- $name"
   $set = @{
@@ -79,6 +81,8 @@ function Run-Window($name, $checks, $more) {
   $made = 0
   foreach ($f in Get-ChildItem "$fx\scratch\*.b64" -ErrorAction SilentlyContinue) { [IO.File]::WriteAllBytes("$out\pictures\$($f.BaseName).png", [Convert]::FromBase64String([IO.File]::ReadAllText($f.FullName))); $made++ }
   if ($made) { Write-Host "${name}: $made pictures" }
+  foreach ($l in $log) { if ($l -match 'smoke: (.+?) skipped \(' -and $Matches[1] -notin $may) { Write-Host "${name}: $($Matches[1]) was left out"; $script:bad = 1 } }
+  if ($name -like 'look-*' -and -not ($log -match "smoke: every picture ok \($made\)")) { Write-Host "${name}: $made pictures are here, the page made another number"; $script:bad = 1 }
 }
 try {
   foreach ($r in $runs -split ' ') {

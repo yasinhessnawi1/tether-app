@@ -572,7 +572,7 @@ jobs:
 
   # As mac-window: the window as a person sees it, with a made-up home, a stand-in Claude, and real keys and clicks.
   windows-window:
-    if: ${{ inputs.winwindow }}
+    if: ${{ inputs.winwindow || github.event_name == 'push' }}
     runs-on: windows-2025
     timeout-minutes: 60
     defaults:
@@ -606,7 +606,7 @@ jobs:
           key: windows-window-${{ github.run_id }}
       - run: ./scripts/window-smoke.ps1 src-tauri/target/debug/tether.exe src-tauri/target/debug/examples/stand_in_claude.exe window $env:RUNS
         env:
-          RUNS: ${{ inputs.winwindow == 'all' && 'ui look-hands look-pictures look-page' || inputs.winwindow }}
+          RUNS: ${{ inputs.winwindow == 'all' && 'ui look-hands look-pictures look-page' || inputs.winwindow || 'ui look-page' }}
         timeout-minutes: 40
       - uses: actions/upload-artifact@v5
         if: ${{ !cancelled() }}
