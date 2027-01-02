@@ -201,6 +201,16 @@ fn it_listens_answers_and_goes_on() {
     let t = one.answered_to(vec![Part::Typed("Please look at the picture".into()), Part::Picture(DOT.into())]);
     println!("       what Claude saw: {}", t["answer"]["text"]);
     assert!(t["answer"]["text"].as_str().unwrap_or_default().starts_with("I see image/"), "{t}");
+    // One nearly as large as the page sends them: nothing on the way cuts it off.
+    let large = std::process::Command::new("python3")
+        .args(["-c", "import base64,os,struct,zlib\nc=lambda k,d:struct.pack('>I',len(d))+k+d+struct.pack('>I',zlib.crc32(k+d))\nn=600\nrows=b''.join(b'\\0'+os.urandom(3*n) for _ in range(n))\nprint(base64.b64encode(b'\\x89PNG\\r\\n\\x1a\\n'+c(b'IHDR',struct.pack('>IIBBBBB',n,n,8,2,0,0,0))+c(b'IDAT',zlib.compress(rows))+c(b'IEND',b'')).decode(),end='')"])
+        .output()
+        .unwrap();
+    let large = String::from_utf8(large.stdout).unwrap();
+    assert!(large.len() > 1_400_000, "{}", large.len());
+    let l = one.answered_to(vec![Part::Typed("Please look at the picture".into()), Part::Picture(large)]);
+    println!("       what Claude saw of the large one: {}", l["answer"]["text"]);
+    assert!(l["answer"]["text"].as_str().unwrap_or_default().starts_with("I see image/"), "{l}");
     let name = t["parts"][1]["picture"].as_str().unwrap().to_string();
     assert_eq!(one.all.picture(&Id::Varde, &one.dir, &name).as_deref(), Ok(DOT));
     one.all.forget(&Id::Varde, &one.dir, t["n"].as_u64().unwrap(), t["at"].as_u64().unwrap(), &one.accounts).unwrap();
