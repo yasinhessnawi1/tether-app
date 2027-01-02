@@ -459,13 +459,18 @@ pub async fn remote_view_place(app: AppHandle, account: String, tab: String, rec
     }
 }
 
+/// `had`: Tether's own page has the keyboard already.
 #[tauri::command]
-pub async fn remote_view_hide(app: AppHandle) -> Result<(), String> {
+pub async fn remote_view_hide(app: AppHandle, had: bool) -> Result<(), String> {
     for w in remote_views(&app) {
         let _ = w.hide();
     }
+    // Given again to one that has it, it would leave for a moment, and close a menu.
     #[cfg(windows)]
-    takes_keyboard(&app);
+    if !had {
+        takes_keyboard(&app);
+    }
+    let _ = had;
     Ok(())
 }
 

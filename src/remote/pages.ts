@@ -39,7 +39,7 @@ function sync(): void {
       const p = front;
       const r = p?.rect() ?? null;
       if (!p || !r || covered(r)) {
-        if (placed !== "hidden") await api.remoteViewHide();
+        if (placed !== "hidden") await api.remoteViewHide(document.hasFocus());
         placed = "hidden";
         return;
       }
