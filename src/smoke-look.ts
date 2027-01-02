@@ -12,6 +12,7 @@ import { warning } from "./disk/pure";
 import { isField, tier } from "./drive/screen";
 import { mine } from "./own";
 import { HERE, IS_MAC, IS_WINDOWS } from "./platform";
+import { STAYS_MS } from "./ui/messages-pure";
 import { PARTS, PART_IDS, entries } from "./settings/pure";
 import * as source from "./source";
 import { offer } from "./source/pure";
@@ -722,6 +723,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     hd.ctx.toast("The rows could not be counted", "error");
     for (const t of ["one", "two"]) hd.ctx.toast("Note " + t);
     for (let i = 0; i < 3; i++) hd.ctx.heard("page garden.example", 'garden.example: not opened: "http://' + i + '.example"');
+    const heardAt = Date.now();
     if (said() !== "The rows could not be counted" || one(".msg-more").textContent !== "4") throw new Error("with two errors and three others the line says " + line().textContent);
     if (spot() !== where) throw new Error("the line moved from " + where + " to " + spot());
     // A cross that has just come takes no click that was meant for what stood there.
@@ -753,7 +755,8 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await key(KEY.b, "command");
     await must(() => shown(".lay-top .msg").length === 1 && said() === "The beds could not be saved", "without the sidebar the line is not in the top bar");
     if (env.pictures) await pictureAsIs(hd.ctx.theme() + "-message-without-sidebar");
-    await sleep(CAREFUL_MS + 200);
+    // What the page said stays so long too, behind the errors.
+    await sleep(Math.max(CAREFUL_MS + 200, heardAt + STAYS_MS + 200 - Date.now()));
     await click(one(".msg-x"));
     await must(() => said() === "Something waits" && one(".msg-do").textContent === "Look", () => "without errors the line says " + line().textContent);
     if (env.pictures) await pictureAsIs(hd.ctx.theme() + "-message-that-lasts");
