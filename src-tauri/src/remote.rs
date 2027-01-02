@@ -126,7 +126,15 @@ pub fn with_mod(mut args: Vec<String>, folder: &std::path::Path) -> Vec<String> 
 /// The id a `--resume` in these arguments brings back, unless it is a fork
 /// (`--fork-session` continues under a new id and leaves the original alone).
 pub fn resumed_id(args: &[String]) -> Option<&str> {
-    if args.iter().any(|a| flag_name(a) == "--fork-session") || is_subcommand(args) {
+    if args.iter().any(|a| flag_name(a) == "--fork-session") {
+        return None;
+    }
+    named_id(args)
+}
+
+/// The session these arguments name to go on from, also when that makes a copy of it.
+pub fn named_id(args: &[String]) -> Option<&str> {
+    if is_subcommand(args) {
         return None;
     }
     let mut it = args.iter();

@@ -52,6 +52,24 @@ printf '# Garden map\n\nA plan of the beds, drawn from one table.\n\n| Bed | Pla
 printf 'bed,plant,row\nnorth,beans,3\nsouth,kale,5\n' > "$garden/beds.csv"
 printf 'export const beds = ["north", "south"];\n' > "$garden/src/beds.js"
 printf '# Where it stands\n\nThe beds are drawn. The legend is next.\n' > "$garden/.docs/STATE.md"
+# A real repository, whose other side has workflows and more branches.
+(
+  cd "$garden"
+  export GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@example.test GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.test
+  git init -q && git add . && git commit -qm "The beds"
+  # A second folder of it, that the card names by itself.
+  git worktree add -q -b new-beds "$home/trees/new-beds"
+  export GIT_INDEX_FILE=$home/far-index
+  git read-tree HEAD
+  flow() { git update-index --add --cacheinfo "100644,$(printf "$2" | git hash-object -w --stdin),.github/workflows/$1"; }
+  flow test.yml 'on:\n  pull_request:\n  push:\n    branches: [main]\njobs: {}\n'
+  flow live.yml 'on:\n  push:\n    branches: [live]\njobs: {}\n'
+  flow preview.yml 'on: pull_request\njobs:\n  a:\n    environment: preview\n'
+  flow print.yml 'on: workflow_dispatch\njobs: {}\n'
+  far=$(git commit-tree "$(git write-tree)" -p HEAD -m "Workflows")
+  for b in main live site; do git update-ref "refs/remotes/origin/$b" "$far"; done
+  git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+)
 printf '# Tide table\n' > "$tide/README.md"
 printf '# Bread book\n' > "$bread/README.md"
 
@@ -155,6 +173,9 @@ known = json.dumps({project: {"name": "garden-map", "folders": {"local": [garden
 left = lambda n, kind, text: {"id": "m-000000000%d" % n, "from": project, "kind": kind, "text": text, "at": at + n * 60000, "turn": "t-%d-0000000%d" % (n, n), "told": None}
 passed = json.dumps({"notes": [left(1, "done", "The legend is drawn. Nobody has looked at it on paper yet."), left(2, "doubt", "The table says twelve beds and the map shows eleven.")]}, indent=2)
 open(place + "/projects.json", "w").write(known)
+# What an earlier right let through, and one that waited.
+line = lambda n, what, **more: json.dumps({"at": at + n * 60000, "project": project, "what": what, "repo": "example-org/garden-map", "branch": "", "commit": "", "of": "", "folder": garden, "session": "s", **more}) + "\n"
+open(os.path.dirname(place) + "/let-through.jsonl", "w").write(line(1, "push", branch="legend", commit="4f1d2c3b5a69788796a5b4c3d2e1f00112233445") + line(2, "merge", branch="main", commit="4f1d2c3b5a69788796a5b4c3d2e1f00112233445", of="#12") + line(3, "unmarked", of="make deploy-dev"))
 open(place + "/passed.json", "w").write(passed)
 open(place + "/counted.json", "w").write(json.dumps({"until": 0, "days": {time.strftime("%Y-%m-%d"): {"messages": {"auto": 38, "plan": 4}, "pushes": 6, "stops": {"permission": 3, "question": 2, "tasks": 4, "unclear": 5}, "away": {"fine": 19800, "tight": 3600, "asleep": 12600}}}}))
 open(place + "/accepted.json", "w").write(json.dumps({"notes.json": notes, "projects.json": known, "passed.json": passed}))

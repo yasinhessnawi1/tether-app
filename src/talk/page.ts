@@ -207,6 +207,7 @@ export class TalkPage {
       voice: this.voice,
       send: (what) => void this.say(what),
       stop: () => void this.stop(),
+      empty: () => void this.emptyBox(),
       sheet: (which, words) => this.sheet(which, words),
       commands: () => api.talkList(pty, "commands"),
       folder: (path) => this.folder(path),
@@ -693,6 +694,15 @@ export class TalkPage {
     if (!to) return false;
     await api.fsWriteText("local", to, text);
     return true;
+  }
+
+  /** Words in Claude's own box that are not the person's. */
+  private async emptyBox(): Promise<void> {
+    const out = await api.talkEmpty(this.pty).catch((e): Outcome => (this.ctx.toast("The box was not emptied: " + errText(e), "error"), "ended"));
+    if (this.gone) return;
+    if (out === "line" || out === "unsure") this.lineLost();
+    else if (out !== "emptied" && out !== "ended") this.box.say("The box could not be emptied from here. Delete the words in the terminal.", ["Go to the terminal", () => this.toTerminal()]);
+    this.soon();
   }
 
   /** One key for each answer, whatever becomes of it. */

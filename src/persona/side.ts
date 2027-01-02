@@ -3,7 +3,7 @@ import { h } from "../dom";
 import type { Sign } from "../ui/icons";
 import { calmButton } from "./button";
 import { fold, line, quiet, type Folds } from "./parts";
-import { accountLine, askedFor, busyOf, countedLines, doingWord, kindWord, leftOut, movedUp, passedLine, projectSays, shortTime, stillLine, timeOf, waitsOf } from "./pure";
+import { accountLine, askedFor, busyOf, countedLines, doingWord, kindWord, leftOut, movedUp, passedLine, projectSays, rightsOf, shortTime, stillLine, timeOf, waitsOf } from "./pure";
 
 export interface SideActs {
   /** Goes to what a short name stands for. */
@@ -15,6 +15,8 @@ export interface SideActs {
   noted: ((text: string, cut: boolean) => Node) | null;
   /** Shows who the keeper of this project would be. */
   keeper(project: { id: string; name: string }): void;
+  /** Shows what sessions of this project may do without the person. */
+  rights(project: { id: string; name: string }): void;
   /** Which lines are open, when the person said so. */
   folds: Folds;
   /** To give this one up. The same one each time. */
@@ -148,6 +150,25 @@ function keepers(s: PersonaShown, acts: SideActs): HTMLElement | null {
   );
 }
 
+/** What sessions may do in turns that the person did not begin. Nothing is given here. */
+function rights(s: PersonaShown, acts: SideActs): HTMLElement | null {
+  const { first, rest } = rightsOf(s);
+  if (!first.length && !rest.length) return null;
+  const given = first.filter((p) => s.rights[p.id] === "given");
+  const row = (p: PersonaShown["projects"][number]) => {
+    const is = s.rights[p.id];
+    const says = is === "given" ? h("b", { class: "psn-warned" }, "Sessions may push, merge and deploy to test") : is === "ended" ? "Ended when Tether started again" : "Nothing is given";
+    return h("div", { class: "psn-session" }, h("div", { class: "psn-what" }, h("div", null, p.name), h("div", { class: "psn-dim" }, says)), small("See the card", "right " + p.id, () => acts.rights(p)));
+  };
+  return fold(
+    acts.folds,
+    "rights",
+    { title: "What sessions may do without you", says: given.length ? "given in " + given.map((p) => p.name).join(", ") : first.length ? "ended when Tether started again" : "nothing is given", warns: given.length > 0, class: "psn-may" },
+    ...first.map(row),
+    ...(rest.length > 0 && (first.length || rest.length > 3) ? [h("details", null, h("summary", { class: "psn-dim", "data-key": "rights more" }, `${rest.length} ${rest.length === 1 ? "project" : "projects"} without a right`), rest.map(row))] : rest.map(row)),
+  );
+}
+
 /** What waits for the person and what works stands open. Everything else is a line that says the most important of it, and opens. */
 export function side(s: PersonaShown, acts: SideActs): HTMLElement {
   const o = s.overview;
@@ -161,6 +182,7 @@ export function side(s: PersonaShown, acts: SideActs): HTMLElement {
   const rest = [
     o.accounts.length > 0 && fold(acts.folds, "accounts", { title: "Used of each account", says: o.accounts.map(accountLine).join(" · ") }, ...o.accounts.map((a) => h("div", null, accountLine(a), h("span", { class: "psn-dim", title: a.as_of }, ", as of " + shortTime(a.as_of, now))))),
     acts.settings && keepers(s, acts),
+    rights(s, acts),
     counted(s, acts),
   ].filter((x) => !!x);
   return h(

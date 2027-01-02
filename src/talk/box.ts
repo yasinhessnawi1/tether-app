@@ -15,6 +15,8 @@ export interface Saying { text: string; run?: boolean; pictures?: string[] }
 export interface BoxHands {
   send(what: Saying): void;
   stop(): void;
+  /** what stands in Claude's own box goes away */
+  empty(): void;
   /** Something of the page: a list, a menu, or what a command of the same name does here. */
   sheet(which: string, words?: string): void;
   /** Claude's commands; null when it does not say. */
@@ -51,6 +53,7 @@ export class Box {
   private readonly field = h("textarea", { class: "tk-write", placeholder: "Message Claude", "aria-label": "Message Claude" });
   private readonly menu = new Menu(this.field);
   private readonly note = h("div", { class: "tk-note-line", role: "status", hidden: true });
+  private readonly theirs = h("div", { class: "tk-note-line", role: "status", hidden: true });
   private readonly list = h("div", { class: "tk-waiting", hidden: true });
   private readonly chips = h("div", { class: "tk-chips", hidden: true });
   private readonly quoted = h("div", { class: "tk-quoted", hidden: true });
@@ -58,6 +61,7 @@ export class Box {
   private readonly go = h("button", { class: "btn btn-primary", type: "button", "data-agent": "never" }, "Send");
   private readonly stopIt = h("button", { class: "btn", type: "button", "data-agent": "never", hidden: true, title: "Stop this answer (Esc)" }, "Stop");
   private readonly row = h("div", { class: "tk-row", role: "group", "aria-label": "How Claude works here" });
+  private whose = "";
   private busy = false;
   private facts: Facts | null = null;
   private now: Now | null = null;
@@ -90,7 +94,7 @@ export class Box {
     // A button that goes away with its press leaves the keyboard here.
     this.go.addEventListener("click", () => (this.focus(), this.send(false)));
     this.stopIt.addEventListener("click", () => (this.focus(), hands.stop()));
-    this.el = h("div", { class: "tk-box", "data-agent": "never" }, this.list, this.note, this.menu.el, h("div", { class: "tk-field-box" }, this.quoted, this.chips, this.field, h("div", { class: "tk-box-foot" }, this.hint, hands.voice.el, this.stopIt, this.go)), this.row);
+    this.el = h("div", { class: "tk-box", "data-agent": "never" }, this.list, this.theirs, this.note, this.menu.el, h("div", { class: "tk-field-box" }, this.quoted, this.chips, this.field, h("div", { class: "tk-box-foot" }, this.hint, hands.voice.el, this.stopIt, this.go)), this.row);
     queue.box = this.sets = (text) => {
       this.field.value = text;
       this.menu.shut();
@@ -181,6 +185,12 @@ export class Box {
     this.busy = this.queue.going;
     // Another program can have other commands.
     if (facts?.live && !live) this.asked = false;
+    const who = facts?.theirs ?? "";
+    if (who !== this.whose) {
+      this.whose = who;
+      this.theirs.hidden = !who;
+      this.theirs.replaceChildren(...(who ? [`These words in Claude's own box are from ${who}, not yours.`, this.small("Empty the box", "", () => this.hands.empty())] : []));
+    }
     this.draw();
     this.drawRow();
   }

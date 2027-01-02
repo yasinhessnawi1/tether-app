@@ -45,6 +45,8 @@ pub enum Step {
     Send { tab: String, #[serde(flatten)] message: Message },
     Stop { tab: String },
     Now { tab: String },
+    /// Empties Claude's box.
+    Empty { tab: String },
     Restart { tab: String },
     List { tab: String, what: String },
     /// One of what runs beside it, see `work`.
@@ -93,6 +95,7 @@ pub fn step(ptys: &PtyManager, from: &str, step: Step) -> Result<Value, String> 
         Step::File { tab, name, data } => if views.shows(from, &tab) { lists::copy(&name, &data).map(Value::String) } else { Err(NOT_SHOWN.into()) },
         Step::Stop { tab } => views.press_for(ptys, from, &tab, send::Do::Stop).and_then(|o| is(serde_json::to_value(o))),
         Step::Now { tab } => views.press_for(ptys, from, &tab, send::Do::Now).and_then(|o| is(serde_json::to_value(o))),
+        Step::Empty { tab } => views.press_for(ptys, from, &tab, send::Do::Empty).and_then(|o| is(serde_json::to_value(o))),
         Step::Lay { tab, text } => ptys.lay(&tab, &text).map(|()| Value::Null),
         Step::Restart { tab } => views.restart(ptys, &tab).map(|()| Value::Null),
         Step::Beside { tab, id, question } => if views.shows(from, &tab) { beside::step(ptys.doors(), &tab, &id, question.as_deref()) } else { Err(NOT_SHOWN.into()) },

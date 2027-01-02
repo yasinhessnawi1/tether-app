@@ -38,6 +38,7 @@ pub mod overview;
 mod passed;
 pub mod pictures;
 pub mod projects;
+pub mod rights;
 pub mod said;
 pub mod speak;
 #[cfg(unix)]

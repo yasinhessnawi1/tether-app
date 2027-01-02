@@ -121,7 +121,9 @@ pub async fn serve(mgr: PtyManager, start: Start, mut tx: SendStream, mut rx: Re
         move || match start {
             // Always a program on this machine: nobody is passed on to a third one.
             Start::Open { spec, note, .. } => {
-                mgr.open_page(PtySpec { machine: "local".into(), ..spec }, note, on_event).inspect(|(id, _)| mgr.is_of_another(id))
+                // What another machine says of who speaks can only make the guard stricter.
+                let by = spec.by.map(|by| by.min(crate::guard::By::Nobody));
+                mgr.open_page(PtySpec { machine: "local".into(), by, ..spec }, note, on_event).inspect(|(id, _)| mgr.is_of_another(id))
             }
             Start::Attach { id, .. } => mgr.attach_page(&id, on_event).map(|page| (id, page)),
         }
@@ -146,7 +148,7 @@ pub async fn serve(mgr: PtyManager, start: Start, mut tx: SendStream, mut rx: Re
             while let Some(bytes) = typed.recv().await {
                 let (mgr, id) = (mgr.clone(), id.clone());
                 let _ = tokio::task::spawn_blocking(move || {
-                    mgr.typed(&id, &bytes);
+                    mgr.typed_afar(&id, &bytes);
                     mgr.write(&id, &bytes)
                 }).await;
             }
@@ -870,6 +872,18 @@ mod tests {
         t.far.write(&id, b"seen\n").unwrap();
         until(|| lock(&page).text.contains("seen"));
         assert!(!lock(&page).text.contains("blindly"), "{}", lock(&page).text);
+        // To the guard on that machine an Enter from here is nobody's, and one that is typed there is the person's.
+        let (guard, tab) = (t.runs.ptys.guard(), t.runs.ptys.list_here()[0].id.clone());
+        guard.give(vec![crate::guard::Right { folders: vec!["/".into()], ..Default::default() }]);
+        let guarded = |id: &str| {
+            guard.answer(Some(&tab), &json!({ "prompt": "again", "id": id, "cwd": "/", "mode": "auto" }), Default::default());
+            guard.answer(Some(&tab), &json!({ "id": id, "cwd": "/", "seen": {}, "last": true }), Default::default())["guarded"] == true
+        };
+        t.far.write(&id, b"again\r").unwrap();
+        until(|| lock(&page).text.contains("again"));
+        assert!(guarded("a"));
+        t.runs.ptys.typed(&tab, b"again\r");
+        assert!(!guarded("b"));
         t.runs.ptys.kill_all();
     }
 

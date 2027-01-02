@@ -113,6 +113,9 @@ pub enum Step {
     Stays { id: String, key: String },
     /// `parcel::left`.
     Left { dir: String },
+    /// Whether a persona started this session. That goes along with it.
+    Began { id: String },
+    BeganByPersona { id: String },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -555,6 +558,14 @@ fn here(on: &Machine, step: Step) -> Result<Value, String> {
             }
         })?),
         Step::Left { dir } => out(parcel::left(&full(&dir))?),
+        Step::Began { id } => out(crate::guard::began::has(tether, &id)),
+        Step::BeganByPersona { id } => {
+            // One that comes back is known here already.
+            if !crate::guard::began::has(tether, &id) {
+                crate::guard::began::room(tether, |s| !sessions::is_gone(s))?;
+            }
+            out(crate::guard::began::add(tether, &id)?)
+        }
     }
 }
 
@@ -684,6 +695,13 @@ fn go(run: Run, m: &Move) -> Result<Moved, String> {
     match ask::<bool>(run, &m.from, Step::Leaves { id: m.session.clone() }) {
         Ok(true) => return Err(LEFT_BEFORE.into()),
         // An older Tether knows no such note.
+        Err(e) if !e.contains(OTHER_AGE) => return Err(e),
+        _ => {}
+    }
+    match ask::<bool>(run, &m.from, Step::Began { id: m.session.clone() }) {
+        // Where no guard would know of it, it does not go.
+        Ok(true) => ask::<()>(run, &m.to, Step::BeganByPersona { id: m.session.clone() })?,
+        // There no persona starts any.
         Err(e) if !e.contains(OTHER_AGE) => return Err(e),
         _ => {}
     }
@@ -1007,6 +1025,36 @@ mod tests {
     impl Drop for Two {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn who_started_a_session_goes_along_with_it() {
+        let t = Two::new("began");
+        let of = |side: &str| crate::guard::began::has(&t.0.join(side).join("tether"), ID);
+        std::fs::create_dir_all(t.0.join("a/tether")).unwrap();
+        std::fs::create_dir_all(t.0.join("b/tether")).unwrap();
+        crate::guard::began::add(&t.0.join("a/tether"), ID).unwrap();
+        assert!(of("a") && !of("b"));
+        t.go(&t.there("a", "b"), 0).unwrap();
+        assert!(of("a") && of("b"));
+    }
+
+    #[test]
+    fn a_session_of_a_persona_goes_to_no_tether_that_would_not_know_it() {
+        let t = Two::new("began-old");
+        let m = t.there("a", "b");
+        for (began, knows) in [(true, false), (false, true)] {
+            let done = go(&|side, step| match step {
+                Step::Rest { .. } => Ok(Value::Null),
+                Step::Leaves { .. } => Ok(false.into()),
+                Step::Began { .. } if knows => Err(OTHER_AGE.into()),
+                Step::Began { .. } => Ok(began.into()),
+                Step::BeganByPersona { .. } => Err(OTHER_AGE.into()),
+                _ => Err(format!("it went on at {side}")),
+            }, &m);
+            let said = done.map(|_| ()).unwrap_err();
+            assert_eq!(said.contains("it went on"), !began, "{said}");
         }
     }
 

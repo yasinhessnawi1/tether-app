@@ -240,9 +240,10 @@ pub(crate) fn project_of(dir: &str, home: &str) -> String {
             return d.into();
         }
         if let Ok(text) = std::fs::read_to_string(&git) {
-            let text = text.replace('\\', "/");
-            let main = text.trim().strip_prefix("gitdir: ").and_then(|t| t.split_once("/.git/worktrees/"));
-            return main.map_or(d, |(m, _)| m).into();
+            let to = text.trim().strip_prefix("gitdir: ").unwrap_or_default().replace('\\', "/");
+            // Git can write it as seen from this folder.
+            let to = if to.starts_with("../") { crate::os::canonical(Path::new(d).join(&to)).map_or(to, |p| crate::os::slashes(&p.to_string_lossy())) } else { to };
+            return to.split_once("/.git/worktrees/").map_or(d, |(m, _)| m).into();
         }
         let Some((up, _)) = d.rsplit_once('/') else { break };
         d = up;
@@ -1301,6 +1302,8 @@ mod tests {
         assert_eq!(project_of(&at("shop/src/a/"), &h), at("shop"));
         assert_eq!(project_of(&at("shop-x"), &h), at("shop"));
         assert_eq!(project_of(&at("plain/a"), &h), at("plain/a"));
+        std::fs::write(home.join("shop-x/.git"), "gitdir: ../shop/.git/worktrees/x\n").unwrap();
+        assert_eq!(crate::os::canonical(project_of(&at("shop-x"), &h)).unwrap(), crate::os::canonical(at("shop")).unwrap());
         assert_eq!(project_of(&h, &h), h);
         std::fs::remove_dir_all(home).unwrap();
     }

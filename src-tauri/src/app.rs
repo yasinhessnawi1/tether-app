@@ -104,6 +104,8 @@ struct UpdateState {
     /// questions and permissions a session here stands still on. A restart would take them out of every place but
     /// its tab for a while, and for good where the helper is of an older Tether.
     asks: usize,
+    /// So many projects have a right. A restart ends them, so it does not come by itself.
+    rights: usize,
 }
 
 /// Seconds since the last key or pointer event on this computer, in any app.
@@ -164,6 +166,8 @@ fn show_questions(app: &AppHandle) {
         let _ = h.emit_to(MAIN_WINDOW, "tether://shelf", machine);
     });
     let h = app.clone();
+    ptys.guard().on_missed(move |all| drop(h.emit_to(MAIN_WINDOW, "tether://missed", all)));
+    let h = app.clone();
     ptys.news().on_change(move || drop(h.emit_to(MAIN_WINDOW, "tether://news", ())));
     let h = app.clone();
     ptys.shelf().on_change(move || {
@@ -185,7 +189,7 @@ fn show_questions(app: &AppHandle) {
     ptys.news().load(machines::config_dir().join(news::FILE));
     let asks = ptys.asks().clone();
     let p = ptys.inner().clone();
-    asks.on_words(move |ask, text| written::tell(&p, ask, text));
+    asks.on_words(move |ask, text, by| written::tell(&p, ask, text, by));
     let away = written::Away::open(&machines::config_dir());
     let a = away.clone();
     asks.on_away(move |ask| a.add(ask));
@@ -231,6 +235,7 @@ fn update_state(app: AppHandle) -> UpdateState {
         idle_s: idle_seconds(),
         // One at the end of an answer may rest for hours, and the next Tether finds it again.
         asks: app.state::<pty::PtyManager>().asks().list().iter().filter(|a| a.tool != ask::WRITTEN && a.sent.is_none()).count() + moving::running(),
+        rights: app.state::<pty::PtyManager>().guard().rights().iter().filter(|r| r.own.is_some()).count(),
     }
 }
 
@@ -1372,6 +1377,7 @@ pub fn run() {
             talk::commands::talk_task,
             talk::commands::talk_plugin,
             talk::commands::talk_now,
+            talk::commands::talk_empty,
             talk::commands::talk_picture,
             talk::commands::talk_file,
             talk::commands::talk_stop,
@@ -1423,6 +1429,10 @@ pub fn run() {
             persona::commands::persona_anew,
             persona::commands::persona_draft,
             persona::commands::persona_birth,
+            persona::commands::persona_right_card,
+            persona::commands::persona_right_give,
+            persona::commands::persona_right_take,
+            persona::commands::persona_right_main,
             persona::commands::persona_leave,
             own::commands::own_open,
             own::commands::own_put,

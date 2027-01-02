@@ -12,11 +12,12 @@ use super::overview::{self, Sources};
 use super::speak::{Event, Page};
 use super::tab::{Account, Shown};
 use super::talk::Part;
+use super::rights::{self, Card};
 use super::{counting, Id, Personas, ProjectId};
 use crate::desk::Desk;
 use crate::pty::{self, PtyManager};
 use crate::types::PtyEvent;
-use crate::{profiles, shelf, util};
+use crate::{machines, profiles, shelf, util};
 
 fn own(webview: &Webview) -> Result<(), String> {
     if webview.label() == crate::app::MAIN_WINDOW { Ok(()) } else { Err("not from here".into()) }
@@ -54,7 +55,9 @@ pub fn set_up(app: &AppHandle, exe: String) {
 pub async fn persona_show(webview: Webview, app: AppHandle, id: Id) -> Result<Shown, String> {
     own(&webview)?;
     off(move || {
-        Ok(app.state::<Personas>().shown(&id, &super::dir(), look(&app), here()?, &util::home(), shelf::now()))
+        let mut shown = app.state::<Personas>().shown(&id, &super::dir(), look(&app), here()?, &util::home(), shelf::now());
+        shown.rights = rights::rights_of(app.state::<PtyManager>().guard());
+        Ok(shown)
     })
     .await
 }
@@ -98,6 +101,36 @@ pub async fn persona_leave(webview: Webview, personas: State<'_, Personas>, id: 
     own(&webview)?;
     let personas = personas.inner().clone();
     off(move || personas.leave(&id, &super::dir())).await
+}
+
+// ---------------------------------------------------------------- the right of a project
+
+/// The card. Changes nothing.
+#[tauri::command]
+pub async fn persona_right_card(webview: Webview, app: AppHandle, project: ProjectId) -> Result<Card, String> {
+    own(&webview)?;
+    off(move || app.state::<Personas>().right_card(&super::dir(), app.state::<PtyManager>().guard(), &machines::config_dir(), &project)).await
+}
+
+/// Only at the person's own click on that card. `seen`: the sum of what stood there.
+#[tauri::command]
+pub async fn persona_right_give(webview: Webview, app: AppHandle, project: ProjectId, seen: String, marks: crate::guard::Marks) -> Result<(), String> {
+    own(&webview)?;
+    off(move || app.state::<Personas>().right_give(&super::dir(), app.state::<PtyManager>().guard(), &machines::config_dir(), &project, &seen, marks)).await
+}
+
+/// Holds from the next command of a session on.
+#[tauri::command]
+pub async fn persona_right_take(webview: Webview, app: AppHandle, project: ProjectId) -> Result<(), String> {
+    own(&webview)?;
+    off(move || app.state::<PtyManager>().guard().take(&project.to_string())).await
+}
+
+/// Whether GitHub guards the main branch there. Only asks.
+#[tauri::command]
+pub async fn persona_right_main(webview: Webview, repo: String) -> Result<crate::prs::Main, String> {
+    own(&webview)?;
+    off(move || Ok(crate::prs::main_of(&repo))).await
 }
 
 /// Closes a kind of line that comes by itself, or opens it again.

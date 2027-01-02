@@ -39,7 +39,7 @@ export interface SettingOf { word: string; name: string; part: string; value: st
 export interface SettingsOf { settings: SettingOf[]; changes: { at: number; text: string }[]; note: string }
 export interface SettingDone { name: string; before: string; now: string; note: string; ask: string }
 
-export interface UpdateState { version: string; ready: string | null; /** why `ready` could not take over when it tried; without one, what became of a newer one that was taken back */ failed: string | null; focused: boolean; fullscreen: boolean; here: boolean; idleS: number; /** sessions that stand still on a question */ asks: number; }
+export interface UpdateState { version: string; ready: string | null; /** why `ready` could not take over when it tried; without one, what became of a newer one that was taken back */ failed: string | null; focused: boolean; fullscreen: boolean; here: boolean; idleS: number; /** sessions that stand still on a question */ asks: number; /** projects whose sessions may push and deploy: that ends when Tether starts again */ rights: number; }
 
 export interface Paired { machine: MachineId; name: string; controlsMe: boolean; iControl: boolean; }
 
@@ -296,6 +296,33 @@ export interface PersonaOne { id: PersonaId; name: string; waits: boolean }
 /** Who the keeper of a project would be. sha: of exactly this text. */
 export interface PersonaDraft { project: string; name: string; character: { role: string; background: string[]; constraints: string[]; self_facts: string[]; worldview: string[] }; /** What all of them keep to, so Tether adds it. */ shared: string[]; sha: string }
 
+export type RightMark = "test" | "production";
+/** Something that lands or goes online. key: how the guard knows it. starts: workflows that a push to this branch starts. wanted: a session wanted it. free: without a mark it goes through all the same. */
+export interface RightWay { key: string; kind: "branch" | "workflow" | "script" | "command"; starts: string[]; why: string | null; wanted: boolean; free: boolean; mark: RightMark | null }
+export interface RightThrough { at: number; what: string; repo: string; branch: string; commit: string; of: string; folder: string; session: string }
+/** What the sessions of a project may do without the person. seen: of exactly this card, for the click. */
+export interface RightCard {
+  project: string;
+  name: string;
+  repo: string | null;
+  folders: { folder: string; worktree: boolean; elsewhere: boolean }[];
+  ways: RightWay[];
+  /** The other branches over there. A push to one goes through unless the person marks it. */
+  others: string[];
+  is: "none" | "given" | "ended";
+  since: number | null;
+  changed: string[];
+  whyNot: string | null;
+  through: { last: RightThrough[]; all: number; odd: number; unmarked: string[] };
+  gaps: { what: string; suchAs: string[] }[];
+  /** Sessions that a persona started and that the guard does not hold as the others. */
+  loose: string[];
+  seen: string;
+  problem: string | null;
+}
+/** Whether GitHub protects the first branch. part: some may pass it by. */
+export interface RightMain { branch: string | null; is: "yes" | "part" | "no" | "unknown" }
+
 export interface PersonaStill { id: string; project: string; name: string; title: string; since: number }
 
 export interface PersonaShown {
@@ -324,6 +351,8 @@ export interface PersonaShown {
   passed: PersonaPassed[];
   /** What was counted on this computer. null at a keeper. */
   counted: PersonaCounted | null;
+  /** By project. */
+  rights: Record<string, "given" | "ended">;
   /** The switch. */
   on: boolean;
   today: PersonaUsed;
@@ -693,6 +722,8 @@ export const api = {
   /** A file for the session, by its path here or by what was pasted. Where it lies there, or the name of a picture and what it shows. */
   talkFile: (tab: string, what: { path: string } | { name: string; data: string }) => invoke<{ path?: string; picture?: string; data?: string }>("talk_file", { tab, ...what }),
   talkPicture: (tab: string, data: string) => invoke<string>("talk_picture", { tab, data }),
+  /** Empties Claude's own box. */
+  talkEmpty: (tab: string) => invoke<Outcome>("talk_empty", { tab }),
   talkStop: (tab: string) => invoke<Outcome>("talk_stop", { tab }),
   /** Ends the program of a session that rests and resumes the session with what shows its text live. */
   talkRestart: (tab: string) => invoke<void>("talk_restart", { tab }),
@@ -780,6 +811,11 @@ export const api = {
   personaKnown: (id: PersonaId, words: string, before: number | null, count: number) => invoke<{ notes: PersonaNote[]; said: PersonaSaid[]; more: boolean }>("persona_known", { id, words, before, count }),
   personaNote: (id: PersonaId, note: string, what: "keep" | "back" | "use") => invoke<void>("persona_note", { id, note, what }),
   /** Who the keeper of this project would be. Writes nothing. */
+  personaRightCard: (project: string) => invoke<RightCard>("persona_right_card", { project }),
+  /** Only at the person's own click on that card. */
+  personaRightGive: (project: string, seen: string, marks: Record<string, RightMark>) => invoke<void>("persona_right_give", { project, seen, marks }),
+  personaRightTake: (project: string) => invoke<void>("persona_right_take", { project }),
+  personaRightMain: (repo: string) => invoke<RightMain>("persona_right_main", { repo }),
   personaDraft: (project: string, goal: string) => invoke<PersonaDraft>("persona_draft", { project, goal }),
   /** Only at the click of the person, with the sum of what they read. */
   personaBirth: (project: string, goal: string, sha: string) => invoke<PersonaId>("persona_birth", { project, goal, sha }),
