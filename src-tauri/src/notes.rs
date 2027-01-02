@@ -906,7 +906,10 @@ impl Notes {
                 };
                 match self.add(&share.id, &v, has, &bytes) {
                     Ok(true) => {}
-                    Ok(false) if bytes.is_empty() => drop(later.insert(path, v)),
+                    Ok(false) if bytes.is_empty() => {
+                        later.insert(path, v);
+                        continue;
+                    }
                     Ok(false) => {
                         wants.push_front((path, v));
                         continue;
