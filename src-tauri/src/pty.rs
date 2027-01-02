@@ -2256,6 +2256,12 @@ impl PtyManager {
     /// exactly those stand in it and the person has pressed no key since. Anything else stays for the person.
     pub(crate) fn take_back(&self) {
         let now = crate::shelf::now();
+        // Refused words of the mod never stand there, and those of the person do. Only a look into the box tells.
+        let looks = |l: &Line| l.touched && !l.saying && l.ours.is_none() && (PUT_BACK..TAKES).contains(&now.saturating_sub(l.refused));
+        let unsure: Vec<_> = lock(&self.inner.entries).iter().filter(|(_, e)| looks(&lock(&e.line))).map(|(id, _)| id.clone()).collect();
+        for id in unsure.iter().filter(|id| self.inner.doors.live(id)) {
+            self.box_is_empty(id);
+        }
         let due = |l: &Line| l.touched && !l.saying && l.ours.as_ref().is_some_and(|o| o.typed == l.typed && o.back.is_some_and(|b| (PUT_BACK..TAKES).contains(&now.saturating_sub(b))));
         let all: Vec<_> = lock(&self.inner.entries).iter().filter(|(_, e)| due(&lock(&e.line))).map(|(id, _)| id.clone()).collect();
         for id in all.iter().filter(|id| self.inner.doors.live(id)) {
@@ -3488,6 +3494,17 @@ mod tests {
         mgr.put_back(&id);
         until(&|| mgr.inner.doors.live(&id), "the mod again");
         assert!(empties() && mgr.theirs(&id).is_none());
+        // Words that the mod gave never stood there. That is found out without anybody saying something.
+        std::thread::sleep(Duration::from_millis(5));
+        row(serde_json::json!({ "type": "system", "subtype": "informational", "uuid": "r3", "timestamp": time(), "content": "UserPromptSubmit operation blocked by hook:\nNo." }));
+        mgr.look_now(&id, false);
+        assert!(lock(&line).touched);
+        mgr.take_back();
+        assert!(lock(&line).touched, "they could still come back");
+        mgr.put_back(&id);
+        until(&|| mgr.inner.doors.live(&id), "the mod once more");
+        mgr.take_back();
+        assert!(!lock(&line).touched);
         mgr.inner.doors.end(&id);
         let _ = reads.join();
         mgr.kill_all();
