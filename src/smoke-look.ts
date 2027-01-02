@@ -80,12 +80,24 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     return ([KEY.equal, KEY.minus, KEY.zero, KEY.a] as string[]).includes(code) ? ["control"] : ["control", "shift"];
   };
   const key = (code: string, ...mods: string[]) => hand("key " + code + (mods.length ? " " + held(code, mods).join(",") : ""));
+  const inSight = (r: DOMRect) => {
+    const [x, y] = [r.left + r.width / 2, r.top + r.height / 2];
+    return r.width > 0 && r.height > 0 && x >= 0 && y >= 0 && x < innerWidth && y < innerHeight;
+  };
   const click = async (el: HTMLElement, button = "left"): Promise<void> => {
-    el.scrollIntoView({ block: "nearest", inline: "nearest" });
-    await sleep(60);
-    const r = el.getBoundingClientRect();
+    let r = el.getBoundingClientRect();
+    // What was out of sight has no place before it is drawn (content-visibility), and then another one.
+    for (let i = 0; i < 10; i++) {
+      el.scrollIntoView({ block: "nearest", inline: "nearest" });
+      await sleep(60);
+      const was = r;
+      r = el.getBoundingClientRect();
+      if (inSight(r) && (i > 0 || (r.top === was.top && r.left === was.left))) break;
+    }
     // The pictures are made also where nobody can click.
     if (still || (!clicks && !trying)) return void (button === "left" ? el.click() : el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 })));
+    // A click on the desktop would send every window away.
+    if (!inSight(r)) throw new Error(`${named(el)} is not in sight, at ${Math.round(r.left)},${Math.round(r.top)}`);
     await hand(`click ${Math.round(r.left + r.width / 2)} ${Math.round(r.top + r.height / 2)} ${innerHeight} ${button}`);
   };
 
