@@ -9,6 +9,7 @@ export const minutes = 12;
 
 const warm = { input_tokens: 50, cache_read_input_tokens: 30000 };
 const RECAP = "Two herons were counted and one is missing. Next is a look at the pond.";
+const LONG = "Two herons were counted in the reeds this morning, one is missing, and nobody has looked at the pond since. ".repeat(3).trim();
 const agent = (n) => ({ name: "Agent", input: { description: `Agent ${n}`, prompt: `play:child-${n}`, subagent_type: "general-purpose", run_in_background: true } });
 const child = (seconds) => [{ text: "I look.", tools: [bash(`sleep ${seconds}; echo over`)] }, { text: "The end." }];
 const wide = { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: undefined, CLAUDE_CODE_ENABLE_AWAY_SUMMARY: "1" };
@@ -44,8 +45,8 @@ export async function run(t) {
         s.press("\x1b[I");
         await see(s, "back");
       }),
-      part("recap-again", async (out, see) => {
-        const s = await t.session(model, { args, env: wide });
+      ...[["recap-again", RECAP, 120], ["recap-long", LONG, 120], ["recap-long-narrow", LONG, 64]].map(([name, words, cols]) => part(name, async (out, see) => {
+        const s = await t.session(model, { args, env: wide, cols });
         await s.ready();
         await turn(s, "talk");
         const file = s.transcript();
@@ -53,24 +54,24 @@ export async function run(t) {
         const rows = fs.readFileSync(file, "utf8").trim().split("\n").map((l) => JSON.parse(l));
         const last = rows.filter((r) => r.uuid).at(-1);
         const { cwd, sessionId, version, userType, entrypoint } = last;
-        fs.appendFileSync(file, JSON.stringify({ parentUuid: last.uuid, isSidechain: false, type: "system", subtype: "away_summary", content: `${RECAP} (disable recaps in /config)`, timestamp: new Date().toISOString(), uuid: "00000000-0000-4000-8000-000000000032", isMeta: false, userType, entrypoint, cwd, sessionId, version }) + "\n");
-        const again = await t.session(model, { root: s.root, args: [...args, "--resume", sessionId], env: wide });
+        fs.appendFileSync(file, JSON.stringify({ parentUuid: last.uuid, isSidechain: false, type: "system", subtype: "away_summary", content: `${words} (disable recaps in /config)`, timestamp: new Date().toISOString(), uuid: "00000000-0000-4000-8000-000000000032", isMeta: false, userType, entrypoint, cwd, sessionId, version }) + "\n");
+        const again = await t.session(model, { root: s.root, args: [...args, "--resume", sessionId], env: wide, cols });
         await again.ready();
         await see(again, "opened");
         again.press("half a sentence");
         await see(again, "typed");
-      }),
+      })),
     ]);
   };
 
-  const list = (name, n, o = {}) => part(name, async (out, see) => {
+  const list = (name, n, o = {}, downs = 4) => part(name, async (out, see) => {
     const plays = { work: [{ usage: warm, text: "All begin.", tools: Array.from({ length: n }, (_, i) => agent(i)) }, ...Array(n + 4).fill({ usage: warm, text: "They run." })] };
     for (let i = 0; i < n; i++) plays[`child-${i}`] = child(i === 0 ? 8 : 240);
     const s = await t.session(await t.model(plays), { args, ...o });
     await s.ready();
     await turn(s, "work");
     await see(s, "first");
-    for (const k of [1, 2, 3, 4]) {
+    for (let k = 1; k <= downs; k++) {
       s.press(KEYS.down);
       await see(s, `down-${k}`);
     }
@@ -83,5 +84,5 @@ export async function run(t) {
     await see(s, "one-over");
   });
 
-  await Promise.all([recap(), list("two", 2), list("nine", 9), list("nine-low", 9, { rows: 24 }), list("nine-narrow", 9, { cols: 64 }), list("fullscreen", 4, { env: { CLAUDE_CODE_NO_FLICKER: "1" } })]);
+  await Promise.all([recap(), list("two", 2), list("nine", 9), list("nine-low", 9, { rows: 24 }), list("nine-narrow", 9, { cols: 64 }), list("nine-far", 9, {}, 10), list("fullscreen", 4, { env: { CLAUDE_CODE_NO_FLICKER: "1" } })]);
 }

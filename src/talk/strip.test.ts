@@ -24,6 +24,24 @@ describe("Claude's lines around its prompt", () => {
     expect(of(SAID, BOX, ["  ⚠ Something new · with a dot", "  ⏸ plan mode on · of tomorrow · ↓ to…"])?.below).toEqual(["  ⚠ Something new · with a dot", "  of tomorrow"]);
     expect(of(SAID.slice(0, 3), ["", "✻ Counting… (3s)", "  ⎿  Tip: Use the tide table", ""], BOX)?.above).toEqual(["  ⎿  Tip: Use the tide table"]);
   });
+  // As version 2.1.358 draws them: bench/trials/32-twice.mjs.
+  it("are not the recap, which stands in the conversation", () => {
+    const recap = ["", "※ recap: Two herons were counted and one is missing. (disable recaps in /config)", ""];
+    expect(of(SAID, recap, BOX)).toMatchObject({ above: [], digits: [] });
+    expect(of(SAID, recap, NOTE, BOX)).toMatchObject({ above: NOTE.slice(0, 2), digits: [1, 2, 0] });
+    expect(of(SAID, ["", "※ Something else", ""], BOX)?.above).toEqual(["※ Something else"]);
+  });
+  it("are not the list of agents, whichever of them is chosen", () => {
+    const AGENTS = ["  ◯ general-purpose  Agent 0      2s · ↓ 120 tokens", "  ◯ general-purpose  Agent 1      1s · ↓ 120 tokens", "  ↓ 4 more"];
+    for (const [hint, ...list] of [
+      ["  ⏸ manual mode on · ? for shortcuts · ← for agents · ↓ to manage", "  ● main", ...AGENTS],
+      ["  ↑/↓ to select", "❯ ● main", ...AGENTS],
+      ["  enter to view · x to stop · ctrl+x ctrl+k to stop all agents", "  ● main", "❯" + AGENTS[0].slice(1), ...AGENTS.slice(1)],
+      ["  ↑/↓ to select · ctrl+x ctrl+k to stop all agents", "  ◯ main", "❯ ● general-purpose  Agent 1     10s · ↓ 120 tokens", ...AGENTS.slice(1)],
+      ["  ⏸ manual mode on · /tasks to see subagents · esc to stop · ↓ to manage", "  ◯ main", ...AGENTS],
+      ["  enter to view · x to stop", "  ↑ 2 more", ...AGENTS],
+    ]) expect(of(SAID, BOX, ["  my own line", hint, "", ...list])?.below, hint).toEqual(["  my own line"]);
+  });
   it("are also a question in a frame, right above the box", () => {
     const frame = ["╭ Allow garden.example in the sandbox?", "╰ ctrl+x y always · ctrl+x d deny"];
     expect(of(SAID, frame, BOX)).toMatchObject({ above: frame, digits: [], as: frame.join("\n") });

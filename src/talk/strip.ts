@@ -27,6 +27,10 @@ const isRule = (s: string): boolean => /^─{8}.*─$/.test(s.trimEnd()) && (s.m
 /** Where what was said ends. Its further lines stand further in, and a note begins at the edge. */
 const SAID = /^\s?[●❯⏺∷✻✽✶✳✢·*∗⎿╭╰│▐▝▘█▛▜>]/;
 const TIP = /^\s*⎿\s+Tip:/;
+/** What happened while the person was away. The page has it among what was said. */
+const RECAP = /^\s?※ recap:/;
+/** The first line of the list of agents, which the page has under its own box: the main conversation, chosen or not, or how many stand above. */
+const LIST = /^\s*(?:[❯>]\s+)?(?:[●◯○⏺]\s+main\b|↑ \d+ more$)/;
 
 /** A line that is nothing but choices, such as "1: Look   0: Dismiss". */
 export function choicesOf(s: string): Choice[] {
@@ -38,7 +42,7 @@ export function choicesOf(s: string): Choice[] {
 /** What the page has in a place of its own, or what only the terminal's keys can do. */
 const KNOWN = [
   /^\S+\s+(manual|plan|auto|accept edits|bypass permissions|default) mode( on)?$/i, /^\S+\s+(accept edits|bypass permissions) on$/i,
-  /^\d+ (background tasks?|shells?|agents?|local agents?|monitors?|bashes)$/i, /^[←→↑↓] (for|to)\b/, /^[←→↑↓] to…$/, /^enter to view/i, /^shift\+tab/i, /^esc to interrupt$/i, /^\? for shortcuts$/, /^ctrl\+\S+ to /i,
+  /^\d+ (background tasks?|shells?|agents?|local agents?|monitors?|bashes)$/i, /^[←→↑↓] (for|to)\b/, /^[←→↑↓] to…$/, /^enter to view/i, /^[↑↓]\/[↑↓] to select$/, /^(x|esc) to stop$/, /^\/tasks to see subagents$/, /^shift\+tab/i, /^esc to interrupt$/i, /^\? for shortcuts$/, /^(ctrl\+\S+ )+to /i,
 ];
 const known = (s: string): boolean => KNOWN.some((k) => k.test(s.replace(/\s*\((shift\+tab|ctrl\+\S+|esc)[^)]*\)$/i, "").trim()));
 const EFFORT = /(^|\s{2,})\S \S+ · \/effort\s*$/;
@@ -73,7 +77,7 @@ export function cut(lines: Line[]): Strip | null {
   let above: Line[] = [];
   let as: string[] = [];
   let last = end - 1;
-  while (last >= 0 && !SAID.test(text[last]) && !TIP.test(text[last])) last--;
+  while (last >= 0 && !SAID.test(text[last]) && !TIP.test(text[last]) && !RECAP.test(text[last])) last--;
   // Without it the note may have begun further up.
   if (last >= 0) {
     if (TIP.test(text[last])) above.push(lines[last]);
@@ -94,8 +98,7 @@ export function cut(lines: Line[]): Strip | null {
   const below: Line[] = [];
   let foot = "";
   for (let i = to + 1; i < lines.length; i++) {
-    // From here on it is the list of agents, which the page has under its own box.
-    if (/^\s*[●◯○⏺]\s+main\b/.test(text[i])) break;
+    if (LIST.test(text[i])) break;
     foot += text[i] + "\n";
     const l = shorter(lines[i], text[i].replace(EFFORT, "").trimEnd().length);
     const parts = textOf(l).trim().split(" · ");
