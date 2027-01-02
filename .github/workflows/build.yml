@@ -110,9 +110,7 @@ jobs:
           retention-days: 7
       - name: A released 0.26.0 on the other side of a real relay
         working-directory: .
-        run: |
-          curl -fsSLo /tmp/v0260 https://github.com/${{ github.repository_owner }}/tether-releases/releases/download/v0.26.0/tether-linux-x64
-          sh scripts/old-far-side.sh /tmp/v0260
+        run: sh scripts/old-far-side.sh https://github.com/${{ github.repository_owner }}/tether-releases/releases/download/v0.26.0/tether-linux-x64
 
   # What no stand-in can show: whether the real, unmodified Claude Code gets on with a hidden terminal.
   # No account, a made-up key, and no way to Anthropic once it is installed.
