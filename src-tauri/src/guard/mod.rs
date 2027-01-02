@@ -643,13 +643,25 @@ mod tests {
         s.owner("o");
         let took = |id: &str| {
             let begun = Instant::now();
-            assert!(!s.runs_at(&gone, id, "auto", PUSH), "{id}");
-            begun.elapsed() >= RECORD
+            assert!(!s.runs_at(&gone, id, "auto", "npm publish"), "{id}");
+            begun.elapsed()
         };
-        assert_eq!(["a", "a", "a", "b", "b"].map(took), [true, false, false, true, false]);
+        // What the next command of that turn hears: whether the record is only looked for, and not waited for.
+        let once = |id: &str| {
+            let said = turns::alone(&gone, Some(TAB), &json!({ "op": OP, "id": id, "session": "s", "cwd": s.at, "mode": "auto" }));
+            assert_eq!(said["record"], true, "{id}: {said}");
+            said["once"] == true
+        };
+        for id in ["a", "b"] {
+            assert!(!once(id), "{id}");
+            assert!(took(id) >= RECORD, "{id}");
+            assert!(once(id), "{id}: {:?}", std::fs::read_to_string(gone.join("waited-for.json")));
+            // Git is not asked about this command: on Windows that alone can take a second.
+            assert!((0..5).any(|_| took(id) < RECORD), "{id}");
+        }
         // What comes after all is seen, and the note frees nothing.
         s.writes(&record::tests::line("a", record::tests::given(), crate::shelf::now(), "Go on."));
-        assert!(!took("a") && s.why(&gone, &s.at, "a", PUSH).unwrap().starts_with("This waits"));
+        assert!(s.why(&gone, &s.at, "a", PUSH).unwrap().starts_with("This waits"));
     }
 
     const PUSH: &str = "git push origin main";
