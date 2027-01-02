@@ -664,7 +664,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await key(KEY.t, "command");
     await must(() => !shown(".lay-shell").length, "Cmd+T did not hide the panel");
     await key(KEY.n, "command");
-    await must(() => dialogTitle() === "New idea or task", "Cmd+N opened no dialog");
+    await must(() => dialogTitle() === (IS_MAC ? "New idea or task" : "New Claude session"), () => "Cmd+N opened " + dialogTitle());
     // A dialog has the keyboard: neither the key nor the menu does anything behind it.
     await key(KEY.b, "command");
     await key(KEY.two, "command");
