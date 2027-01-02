@@ -1,11 +1,13 @@
-import { api, type PersonaEvent, type PersonaShown, type PersonaTurn } from "../api";
+import { api, type PersonaEvent, type PersonaPart, type PersonaReply, type PersonaShown, type PersonaTurn } from "../api";
 import { basename, clear, h, slashes } from "../dom";
+import { hush, marked, quoteView, shownWords, under, type SayHands } from "../say";
+import type { Said } from "../say/pure";
 import { DROPPED, type Dropped } from "../terminal/term";
 import { visible } from "../unseen";
 import { errText } from "../viewer/ui";
 import { calmButton } from "./button";
 import { quiet } from "./parts";
-import { dayKey, dayLine, emptyLine, fromLine, goneLine, hintLine, isForgotten, keyDoes, notedAt, partsOf, timeOf, tooLong, turnActs, turnLine, type Block } from "./pure";
+import { dayKey, dayLine, emptyLine, fromLine, goneLine, hintLine, isForgotten, keyDoes, notedAt, partsOf, repliedTo, textOf, timeOf, tooLong, turnActs, turnLine, type Block } from "./pure";
 import { blockOf, pastedBlock, urlOf } from "./shown";
 import type { Look } from "./words";
 
@@ -88,11 +90,28 @@ export function mountTalk(acts: TalkActs): Talk {
     else el.textContent = text;
   };
 
+  const say: SayHands = {
+    reply: (s) => {
+      reply = s;
+      drawBlocks();
+      field.focus();
+      writes();
+    },
+    copy: (text) => void api.clipboardWrite(text).catch(acts.failed),
+    failed: acts.failed,
+  };
+
+  /** What this message is a reply to. */
+  const repliedView = (r: PersonaReply): HTMLElement => {
+    const t = turns.get(r.n);
+    return quoteView(r.mine, timeOf(r.at, Date.now()), repliedTo(r, t) ?? (t ? "That message was forgotten." : "An earlier message."));
+  };
+
   const answer = (t: PersonaTurn, was: HTMLElement | null): HTMLElement | false => {
     if (t.live === null && !t.answer) return false;
     const el = was ?? h("div", { class: "psn-answer tk-words" });
     fill(el, t);
-    return el;
+    return h("div", { class: "psn-say" }, el, t.live === null && under({ mine: false, at: t.at, n: t.n, words: () => shownWords(el) }, say));
   };
 
   /** What it noted at this message. The sentence of the person comes first: the rest is only what it made of that. */
@@ -128,6 +147,7 @@ export function mountTalk(acts: TalkActs): Talk {
     const parts = t.parts.map((p, i) => {
       if ("typed" in p) return h("div", { class: "psn-typed" }, p.typed);
       if ("picture" in p) return picture(p.picture);
+      if ("reply" in p) return repliedView(p.reply);
       const lines = p.pasted.split("\n").length;
       return h(
         "details",
@@ -142,7 +162,7 @@ export function mountTalk(acts: TalkActs): Talk {
       { class: `psn-turn is-${t.speaker} is-${t.state}`, "data-n": t.n },
       t.moved.map((m) => h("div", { class: "psn-dim psn-moved" }, m)),
       // What the person said looks as on the page of a session. What Tether asked is no message of theirs.
-      h("div", { class: "psn-said" + (t.speaker === "tether" ? "" : " tk-said") }, h("time", { title: new Date(t.at).toLocaleString() }, timeOf(t.at, now)), from && h("div", { class: "psn-dim" }, from), t.speaker !== "tether" && parts),
+      h("div", { class: "psn-said" + (t.speaker === "tether" ? "" : " tk-said") }, h("time", { title: new Date(t.at).toLocaleString() }, timeOf(t.at, now)), from && h("div", { class: "psn-dim" }, from), t.speaker !== "tether" && parts, t.speaker === "owner" && under({ mine: true, at: t.at, n: t.n, words: () => t.parts.map(textOf).filter(Boolean).join("\n") }, say)),
       answer(t, was),
       (line !== null || back !== null) &&
         h("div", { class: "psn-became" }, line !== null && h("span", null, line), send !== null && calmButton(send, () => run(api.personaSend(acts.id, t.n))), back !== null && quiet(calmButton(back, () => run(api.personaUnsay(acts.id, t.n))))),
@@ -209,6 +229,8 @@ export function mountTalk(acts: TalkActs): Talk {
     if (e.kind === "turn") {
       const was = turns.get(e.turn.n);
       put(e.turn);
+      // What was forgotten is not quoted any more.
+      if (was && isForgotten(e.turn) && !isForgotten(was)) for (const t of [...turns.values()]) if (t.parts.some((p) => "reply" in p && p.reply.n === e.turn.n)) put(t);
       drawDays();
       if (e.turn.state === "over" && was?.state !== "over" && e.turn.answer && e.turn.speaker !== "tether") aloud.textContent = made ? made.aloud(e.turn.answer.text, look(e.turn)) : e.turn.answer.text;
     } else if (e.kind === "gone") {
@@ -257,6 +279,8 @@ export function mountTalk(acts: TalkActs): Talk {
   // ---------------------------------------------------------------- the field
 
   let blocks: Block[] = [];
+  /** The next message is a reply to this one. */
+  let reply: Said | null = null;
   let sending = false;
   /** So many are on their way into the message. */
   let coming = 0;
@@ -286,6 +310,10 @@ export function mountTalk(acts: TalkActs): Talk {
 
   const drawBlocks = () => {
     clear(above);
+    if (reply) {
+      const { mine, at, words } = reply;
+      above.append(h("div", { class: "psn-block psn-to" }, quoteView(mine, timeOf(at, Date.now()), words), h("button", { class: "tk-quiet", type: "button", "aria-label": "Do not reply to it", onClick: () => ((reply = null), drawBlocks(), field.focus()) }, "Remove")));
+    }
     blocks.forEach((b, i) => {
       const out = h("button", { class: "tk-quiet", type: "button", "aria-label": "Take this out", onClick: () => ((blocks = blocks.filter((_, k) => k !== i)), drawBlocks(), field.focus()) }, "Remove");
       if (b.picture) return void above.append(h("div", { class: "psn-block" }, h("img", { class: "psn-thumb", src: urlOf(b.picture), alt: "" }), h("div", { class: "psn-what" }, h("b", null, "Picture"), h("span", { class: "psn-dim" }, " " + b.text)), out));
@@ -368,13 +396,16 @@ export function mountTalk(acts: TalkActs): Talk {
     if (send.disabled) return;
     const typed = field.value;
     const gone = blocks;
+    const to = reply;
+    const first: PersonaPart[] = to ? [{ reply: { n: to.n!, at: to.at, mine: to.mine, ...(to.part ? { words: to.words } : {}) } }] : [];
     sending = true;
     fit();
     try {
-      await api.personaSay(acts.id, parts, about.value || null);
+      await api.personaSay(acts.id, [...first, ...parts], about.value || null);
       // What was written meanwhile stays.
       field.value = field.value.startsWith(typed) ? field.value.slice(typed.length) : field.value;
       blocks = blocks.filter((b) => !gone.includes(b));
+      if (reply === to) reply = null;
       acts.went();
       toEnd();
     } catch (e) {
@@ -395,6 +426,7 @@ export function mountTalk(acts: TalkActs): Talk {
   fit();
 
   const el = h("div", { class: "psn-talk" }, scroll, aloud, write);
+  marked(scroll, say);
   el.addEventListener(DROPPED, (e) => {
     const { paths, path, text } = (e as CustomEvent<Dropped>).detail;
     if (paths.length || path) return takePaths((paths.length ? paths : [path!]).map(slashes));

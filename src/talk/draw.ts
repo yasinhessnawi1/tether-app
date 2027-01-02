@@ -4,6 +4,8 @@ import { isPlace } from "./back";
 import { h, type Child } from "../dom";
 import { visible } from "../notch/pure";
 import { HERE } from "../platform";
+import { quoteView, under, type SayHands } from "../say";
+import { unquoted } from "../say/pure";
 import { changed, givenTo, newKinds, patchOf, stepLine, summary, turnLine, went, type Block, type Row, type Step } from "./pure";
 import { goes, seen, type Goes } from "./text";
 
@@ -11,8 +13,10 @@ export interface Hands {
   html(text: string): DocumentFragment;
   open(to: Goes): void;
   copy(text: string): void;
+  /** The buttons at each message. Not where nobody can answer: in the work of an agent. */
+  say?: SayHands;
   /** Claude's words, as far as the page shows them */
-  copyWords(text: string): void;
+  plain(text: string): string;
   /** The person wants to see where this link leads, and to copy that. */
   address(to: Goes): void;
   /** the whole text of a row that was cut */
@@ -124,10 +128,12 @@ export function draw(b: Block, hands: Hands): HTMLElement {
   const text = row.text ?? "";
   const block = (cls: string, ...inside: Child[]) => h("div", { class: "tk-block " + cls }, inside);
   switch (b.kind) {
-    case "said":
-      return block("tk-said", row.at > 0 && h("time", null, time(row.at)), hands.back && isPlace(row) && h("span", { class: "tk-back-here" }, button("Go back to here", "Look at what would change, before anything does", () => hands.back!(row))), seen(text), pictures(row), rest(row, hands));
+    case "said": {
+      const { quote, text: own } = unquoted(text);
+      return block("tk-said", row.at > 0 && h("time", null, time(row.at)), hands.back && isPlace(row) && h("span", { class: "tk-back-here" }, button("Go back to here", "Look at what would change, before anything does", () => hands.back!(row))), quote && quoteView(quote.mine, quote.on, seen(quote.words)), seen(own), pictures(row), rest(row, hands), hands.say && under({ mine: true, at: row.at, words: () => seen(own) }, hands.say));
+    }
     case "text":
-      return block("tk-text", words(text, hands), rest(row, hands), h("div", { class: "tk-under" }, button("Copy", "Copy this text", () => hands.copyWords(text))));
+      return block("tk-text", words(text, hands), rest(row, hands), hands.say ? under({ mine: false, at: row.at, words: () => hands.plain(text) }, hands.say) : h("div", { class: "tk-under" }, button("Copy", "Copy this text", () => hands.copy(hands.plain(text)))));
     case "ran":
       return block("tk-ran", h("div", { class: "tk-line" }, seen(row.kind === "shell" ? "! " + text : row.name + " " + text)), (b.out ?? []).map((o) => plain(o.text ?? "", o.failed ? "is-failed" : "")));
     case "compact": {

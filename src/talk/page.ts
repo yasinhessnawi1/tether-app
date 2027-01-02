@@ -11,6 +11,7 @@ import { folder, isWritten, type Ask } from "../notch/pure";
 import { IS_MAC, appKeys, mainKey } from "../platform";
 import { machineName } from "../names";
 import type { FrontTab } from "../terminal/tabs";
+import { hush, marked } from "../say";
 import { DROPPED, type Dropped } from "../terminal/term";
 import { icon } from "../ui/icons";
 import { onlyStill } from "../ui/still";
@@ -181,7 +182,12 @@ export class TalkPage {
       open: (to) => void this.open(to),
       address: (to) => this.address(to),
       copy: (t) => void api.clipboardWrite(t).catch((e) => ctx.toast("Could not copy: " + errText(e), "error")),
-      copyWords: (t) => this.hands.copy(bare.text(t)),
+      plain: (t) => bare.text(t),
+      say: {
+        reply: (s) => this.box.reply(s),
+        copy: (t) => this.hands.copy(t),
+        failed: (e) => ctx.toast(errText(e), "error"),
+      },
       whole: (row) => void this.whole(row),
       back: (row) => this.panels.back(row),
       unfolded: kept.unfolded,
@@ -245,7 +251,7 @@ export class TalkPage {
       },
     });
     // What is unfolded there is no matter of the page.
-    const inWork: Hands = { ...this.hands, unfolded: new Set(), whole: () => {}, back: undefined };
+    const inWork: Hands = { ...this.hands, unfolded: new Set(), whole: () => {}, back: undefined, say: undefined };
     this.work = new Work({
       pty,
       draw: (b) => draw(b, inWork),
@@ -359,6 +365,7 @@ export class TalkPage {
       else if (text) this.box.put(seen(text));
       this.focus();
     });
+    this.offs.push(marked(this.scroller, this.hands.say!));
     on(this.below, "click", () => this.toEnd());
     // With a suggestion of the system in it the first Escape would only put that away.
     for (const a of ["autocomplete", "autocorrect", "autocapitalize"]) this.findIn.setAttribute(a, "off");
@@ -417,6 +424,7 @@ export class TalkPage {
     this.runs.end();
     this.around.end();
     this.voice.close();
+    hush();
     this.tab.pane.classList.remove("tk-front");
     for (const el of [this.el, this.why, this.back]) el.remove();
     void api.talkClose(this.pty).catch(() => {});

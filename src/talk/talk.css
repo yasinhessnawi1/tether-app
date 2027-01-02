@@ -360,3 +360,6 @@ textarea.tk-beside-ask { height: auto; min-height: calc(48px * var(--text-scale,
   .tk-foot { padding: 0 24px 0 14px; }
   .tk-keys { grid-template-columns: max-content 1fr; }
 }
+.tk-quoted { display: flex; align-items: flex-start; gap: 8px; padding: 10px 10px 0; }
+.tk-quoted[hidden] { display: none; }
+.tk-quoted .say-quote { flex: 1; min-width: 0; margin: 0; }

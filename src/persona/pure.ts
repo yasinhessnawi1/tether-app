@@ -1,4 +1,4 @@
-import type { PersonaChanged, PersonaCounted, PersonaGoes, PersonaNote, PersonaOne, PersonaPart, PersonaPassed, PersonaSession, PersonaShown, PersonaState, PersonaStill, PersonaTick, PersonaTurn, PersonaUsed, PersonaWait } from "../api";
+import type { PersonaReply, PersonaChanged, PersonaCounted, PersonaGoes, PersonaNote, PersonaOne, PersonaPart, PersonaPassed, PersonaSession, PersonaShown, PersonaState, PersonaStill, PersonaTick, PersonaTurn, PersonaUsed, PersonaWait } from "../api";
 import type { Sign } from "../ui/icons";
 
 /** Only what stands in the field at first; the person gives it any name. */
@@ -183,10 +183,18 @@ export interface Block { text: string; own: boolean; picture?: string }
 /** The message as it goes out: what was pasted first, as it stands above the field. */
 export function partsOf(blocks: readonly Block[], typed: string): PersonaPart[] {
   const all: PersonaPart[] = blocks.map((b) => (b.picture ? { picture: b.picture } : b.own ? { typed: b.text } : { pasted: b.text }));
-  return [...all, { typed }].filter((p) => "picture" in p || textOf(p).trim() !== "");
+  return [...all, { typed }].filter((p) => "picture" in p || "reply" in p || textOf(p).trim() !== "");
 }
 
-/** A picture has no words. */
+/** What a reply is about, as it can be shown. null: it is not here, or was forgotten. */
+export function repliedTo(r: PersonaReply, t: PersonaTurn | undefined): string | null {
+  if (!t || t.at !== r.at) return null;
+  const text = r.mine ? t.parts.map(textOf).filter(Boolean).join("\n") || (t.parts.some((p) => "picture" in p) ? "(a picture)" : "") : (t.answer?.text ?? "");
+  const words = r.place ? [...text].slice(...r.place).join("") : text;
+  return words.replace(/\*\*|`/g, "").trim() || null;
+}
+
+/** A picture has no words, and a reply none of its own. */
 export const textOf = (p: PersonaPart): string => ("typed" in p ? p.typed : "pasted" in p ? p.pasted : "");
 
 /** Why it cannot be sent, or null. */

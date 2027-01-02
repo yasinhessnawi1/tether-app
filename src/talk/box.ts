@@ -6,6 +6,8 @@ import { commandsOf, files, folderOf, isForeign, isLong, mayWalk, mention, modeN
 import { Menu } from "./menu";
 import type { Facts } from "./pure";
 import type { Picture, Queue } from "./queue";
+import { quoteView } from "../say";
+import { quoteOf, unquoted, type Said as Quoted } from "../say/pure";
 import { isPlain, NOT_PLAIN, seen } from "../unseen";
 
 export interface Saying { text: string; run?: boolean; pictures?: string[] }
@@ -51,6 +53,7 @@ export class Box {
   private readonly note = h("div", { class: "tk-note-line", role: "status", hidden: true });
   private readonly list = h("div", { class: "tk-waiting", hidden: true });
   private readonly chips = h("div", { class: "tk-chips", hidden: true });
+  private readonly quoted = h("div", { class: "tk-quoted", hidden: true });
   private readonly hint = h("span", { class: "tk-faint" });
   private readonly go = h("button", { class: "btn btn-primary", type: "button", "data-agent": "never" }, "Send");
   private readonly stopIt = h("button", { class: "btn", type: "button", "data-agent": "never", hidden: true, title: "Stop this answer (Esc)" }, "Stop");
@@ -87,7 +90,7 @@ export class Box {
     // A button that goes away with its press leaves the keyboard here.
     this.go.addEventListener("click", () => (this.focus(), this.send(false)));
     this.stopIt.addEventListener("click", () => (this.focus(), hands.stop()));
-    this.el = h("div", { class: "tk-box", "data-agent": "never" }, this.list, this.note, this.menu.el, h("div", { class: "tk-field-box" }, this.chips, this.field, h("div", { class: "tk-box-foot" }, this.hint, hands.voice.el, this.stopIt, this.go)), this.row);
+    this.el = h("div", { class: "tk-box", "data-agent": "never" }, this.list, this.note, this.menu.el, h("div", { class: "tk-field-box" }, this.quoted, this.chips, this.field, h("div", { class: "tk-box-foot" }, this.hint, hands.voice.el, this.stopIt, this.go)), this.row);
     queue.box = this.sets = (text) => {
       this.field.value = text;
       this.menu.shut();
@@ -432,7 +435,24 @@ export class Box {
     this.fit();
   }
 
+  /** The next message is a reply to this one. */
+  reply(s: Quoted): void {
+    this.queue.quote(quoteOf(s));
+    this.drawChips();
+    this.fit();
+    this.focus();
+  }
+
+  private drawQuote(): void {
+    const { quote } = unquoted(this.queue.kept.quote ?? "");
+    const had = this.quoted.contains(document.activeElement);
+    this.quoted.hidden = !quote;
+    this.quoted.replaceChildren(...(quote ? [quoteView(quote.mine, quote.on, seen(quote.words)), this.small("×", "Do not reply to it", () => (this.queue.quote(null), this.drawChips(), this.focus()))] : []));
+    if (had) this.focus();
+  }
+
   private drawChips(): void {
+    this.drawQuote();
     const pictures = this.queue.pictures.map((p) =>
       h("span", { class: "tk-chip" }, h("img", { src: p.url, alt: "" }), h("span", null, p.name ? seen(p.title) : "Adding"), this.small("×", "Remove this picture", () => this.drop(p))),
     );
@@ -465,13 +485,14 @@ export class Box {
       this.queue.sent(written);
       return this.hands.sheet(own, own === "stay" ? text.trim() : wordsOf(text) || undefined);
     }
+    const whole = this.queue.whole(written);
     if (later && this.facts?.state !== "prompt") {
-      this.queue.add(text, pictures, this.foreign(text));
+      this.queue.add(whole, pictures, this.foreign(text));
       this.queue.sent(written);
       this.queue.shown();
       this.drawChips();
       this.draw();
-    } else this.hands.send({ text, pictures });
+    } else this.hands.send({ text: whole, pictures });
   }
 
   /** Its height is that of its text. */

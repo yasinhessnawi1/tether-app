@@ -392,7 +392,9 @@ export interface PersonaChanged { file: string; was: string | null; is: string |
 
 /** Only what was typed is the word of the person. */
 /** picture: its name in the talk; what it shows when it is sent. */
-export type PersonaPart = { typed: string } | { pasted: string } | { picture: string };
+export type PersonaPart = { typed: string } | { pasted: string } | { picture: string } | { reply: PersonaReply };
+/** An earlier message of the talk. words: what was marked of it, when it is sent; place: where that stands, in characters. */
+export interface PersonaReply { n: number; at: number; mine: boolean; words?: string; place?: [number, number] }
 export type PersonaGiven = { picture: string } | { text: string };
 
 export type PersonaEnd = { end: "answered" } | { end: "stopped" } | { end: "blocked" } | { end: "failed"; why: string } /** begun: an answer or a change was under way, so it is not sent again by itself. */

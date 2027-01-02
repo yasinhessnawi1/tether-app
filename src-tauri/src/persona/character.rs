@@ -132,7 +132,7 @@ mod tests {
         }
         assert!(text.contains("You cannot act in sessions yet.") && text.contains("Your memory of these talks is kept by Tether."));
         // How `talk::wrap` ends a pasted part. Without this rule a page could end its own.
-        let sent = super::super::talk::wrap(1, &[super::super::talk::Part::Pasted("a".into())], || "k7f2".into());
+        let sent = super::super::talk::wrap(1, &[super::super::talk::Part::Pasted("a".into())], |_| None, || "k7f2".into());
         for line in [sent.lines().nth(1).unwrap(), sent.lines().last().unwrap()] {
             assert!(text.contains(line), "{line}");
         }

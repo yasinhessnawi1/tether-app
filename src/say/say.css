@@ -1,0 +1,12 @@
+.say-under { display: flex; gap: 4px; height: calc(2rem * var(--text-scale, 1)); margin: -4px 0 0 -0.8rem; opacity: 0; user-select: none; }
+.say-under .tk-quiet, .say-marked .tk-quiet { padding: 0 0.8rem; font-size: calc(1.2rem * var(--text-scale, 1)); white-space: nowrap; }
+:hover > .say-under, .say-under:focus-within, .say-under:has([data-reads]) { opacity: 1; }
+.tk-said > .say-under { margin-top: 0.6rem; white-space: normal; }
+@media (hover: none) { .say-under { opacity: 1; } }
+.say-marked { position: fixed; z-index: 40; display: flex; gap: 2px; padding: 3px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-raised); box-shadow: var(--shadow); user-select: none; }
+.say-marked[hidden] { display: none; }
+.say-marked .tk-quiet { min-height: 2.4rem; }
+.say-quote { margin: 0 0 0.8rem; padding: 2px 0 2px 1rem; border-left: 2px solid var(--accent); color: var(--fg-muted); font-size: calc(1.3rem * var(--text-scale, 1)); line-height: calc(1.9rem * var(--text-scale, 1)); white-space: pre-wrap; overflow-wrap: anywhere; }
+.say-quote b { display: block; font-weight: 600; }
+.say-quote span { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 4; }
+.say-away { position: absolute; visibility: hidden; }

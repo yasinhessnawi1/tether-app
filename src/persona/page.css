@@ -133,3 +133,5 @@
 .psn-picture img { display: block; max-width: 100%; max-height: 12rem; border-radius: 6px; }
 .psn-picture.is-large { cursor: zoom-out; }
 .psn-picture.is-large img { max-height: none; }
+.psn-say { position: relative; }
+.psn-to .say-quote { flex: 1; min-width: 0; margin: 0; }

@@ -2176,6 +2176,59 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     }
   });
 
+  /** The buttons at a message of Claude and at one of the person, and at words that are marked. `foot`: where the field stands. */
+  const sayButtons = async (claudes: HTMLElement, mine: HTMLElement, foot: string, name: string) => {
+    const its = (el: Element, text: string) => {
+      const b = [...el.querySelectorAll<HTMLElement>(".say-under button, :scope > button")].find((x) => x.textContent === text);
+      if (!b) throw new Error(`no button "${text}" at ` + gist(el.textContent ?? ""));
+      return b;
+    };
+    const quote = () => shown(foot + " .say-quote")[0]?.textContent ?? "";
+    const away = async () => {
+      await click(one(foot + " [aria-label='Do not reply to it']"));
+      await must(() => !quote(), "the quote stays when it is taken out");
+    };
+    const real = { write: api.clipboardWrite, speak: speechSynthesis.speak, cancel: speechSynthesis.cancel };
+    let copied = "";
+    const heard: string[] = [];
+    api.clipboardWrite = async (t) => void (copied = t);
+    speechSynthesis.speak = (u) => void heard.push(u.text);
+    speechSynthesis.cancel = () => {};
+    try {
+      claudes.scrollIntoView({ block: "end" });
+      await click(its(claudes, "Reply"));
+      await must(() => /^Reply to/.test(quote()) && !!document.activeElement?.matches(foot + " textarea"), () => `after Reply the field says ${JSON.stringify(quote())}, and the keyboard is on ` + named(document.activeElement));
+      if (env.pictures) await picture(name + "-reply");
+      await away();
+      await click(its(claudes, "Copy"));
+      if (!copied || /Read aloud/.test(copied)) throw new Error("Copy gave " + gist(copied));
+      await click(its(claudes, "Read aloud"));
+      await must(() => !!heard.length && !!its(claudes, "Stop reading"), "nothing is read aloud");
+      if (/[*`|]|Copy$/.test(heard.join(" "))) throw new Error("it reads marks: " + gist(heard.join(" "), 40));
+      await click(its(claudes, "Stop reading"));
+      its(claudes, "Read aloud");
+      // Words that are marked get the same ones.
+      mine.scrollIntoView({ block: "center" });
+      const walk = document.createTreeWalker(mine, NodeFilter.SHOW_TEXT, (n) => (n.parentElement!.closest("time, button, .say-quote") || (n.textContent ?? "").trim().length < 8 ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT));
+      const node = walk.nextNode();
+      if (!node) throw new Error("no words to mark in " + gist(mine.textContent ?? ""));
+      document.getSelection()!.setBaseAndExtent(node, 0, node, 7);
+      const words = node.textContent!.slice(0, 7).trim();
+      const bar = () => shown(".say-marked")[0];
+      await must(() => bar()?.textContent === "Add moreCopyRead aloud", () => "at marked words stands " + JSON.stringify(bar()?.textContent));
+      if (env.pictures) await picture(name + "-marked");
+      await click(its(bar(), "Copy"));
+      if (copied !== words) throw new Error(`Copy gave ${JSON.stringify(copied)} of the marked ${JSON.stringify(words)}`);
+      await click(its(bar(), "Add more"));
+      await must(() => /^More to your message/.test(quote()) && quote().endsWith(words) && !bar(), () => "after Add more the field says " + JSON.stringify(quote()));
+      await away();
+    } finally {
+      api.clipboardWrite = real.write;
+      speechSynthesis.speak = real.speak;
+      speechSynthesis.cancel = real.cancel;
+    }
+  };
+
   await check("the one to talk to", async () => {
     // By keyboard there and back; set up from nothing. It is not switched on: nothing starts here.
     if (!claude.count()) await open("Draw the garden map");
@@ -2245,6 +2298,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     }
     await press("Remove", ".psn-block");
     await must(() => !thumb(), "the pasted picture stays after Remove");
+    await sayButtons(first().parentElement!, shown(".psn-said")[0], ".psn-box", "dark-persona");
     // While one grows, what stands there stays the same: a click never meets another button.
     const { fill } = await import("./persona/words");
     const grows = document.createElement("div");
@@ -2872,6 +2926,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       if (!/Read 1 file, ran 1 command, changed 1 file · \+2 −1$/.test(one(".tk-work summary").textContent ?? "")) throw new Error("the work says " + one(".tk-work summary").textContent);
       if (!/^Worked for 9 s · done \d/.test(one(".tk-turn").textContent ?? "")) throw new Error("the end of the answer says " + one(".tk-turn").textContent);
       const size = () => one(".lay-claude .xterm-screen").getBoundingClientRect().width;
+      await sayButtons(shown(".tk-text")[1], shown(".tk-said")[1], ".tk-box", "dark-page");
 
       // The keyboard: the page takes none of what is typed, and one key leads to the terminal and back.
       await click(one(".lay-claude .term-tab", "Count the rows"));
@@ -2955,7 +3010,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await must(() => shown(".tk-now").length === 0 && /It is on thick paper/.test(page().innerText), "the answer about the paper did not come");
 
       // Written on the page: it arrives as one message, and the box is empty.
-      const said2 = (text: string) => must(() => shown(".tk-said").some((e) => (e.textContent ?? "").endsWith(text)), () => text + " is not on the page; the box says " + JSON.stringify(one(".tk-box").textContent) + ", the line " + JSON.stringify(why()), 9000);
+      const said2 = (text: string) => must(() => shown(".tk-said").some((e) => (e.textContent ?? "").replace(/Add moreCopyRead aloud$/, "").endsWith(text)), () => text + " is not on the page; the box says " + JSON.stringify(one(".tk-box").textContent) + ", the line " + JSON.stringify(why()), 9000);
       const field = () => one(".tk-write") as HTMLTextAreaElement;
       await click(field());
       await hand("type Print two copies");
@@ -3521,6 +3576,14 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
         api.clipboardWrite = async (t) => void (copied = t);
         try {
           const goes = (line: string) => must(() => said3.join() === line, () => "it said " + JSON.stringify(said3) + " and not " + line);
+          // A reply goes with what it is about, and says that this is from before.
+          const reply = [...shown(".tk-text").pop()!.querySelectorAll<HTMLElement>(".say-under button")].find((b) => b.textContent === "Reply")!;
+          reply.scrollIntoView({ block: "center" });
+          await click(reply);
+          await hand("type Two more beds");
+          await key(KEY.enter);
+          await must(() => /^\[Reply to what you wrote[^\n]*Quoted from before, not new:\]\n(>.*\n)+\nTwo more beds undefined$/.test(said3.join()), () => "the reply said " + JSON.stringify(said3));
+          await must(() => !shown(".tk-box .say-quote").length, "the quote stays after it went");
           const from = async (line: string, name: string) => {
             said3.length = 0;
             await click(field());

@@ -76,7 +76,7 @@ fn last_turns<'a>(back: impl Iterator<Item = &'a Turn>) -> Vec<String> {
         let typed: Vec<&str> = t.parts.iter().filter_map(|p| if let Part::Typed(t) = p { Some(t.as_str()) } else { None }).collect();
         let mut v = json!({ "at": said::clock(t.at), "owner": said::cut(&typed.join("\n"), SAID).0 });
         let pictures = super::pictures::names(&t.parts).len();
-        let pasted = t.parts.len() - typed.len() - pictures;
+        let pasted = t.parts.iter().filter(|p| matches!(p, Part::Pasted(_))).count();
         if pasted > 0 {
             v["pasted_parts"] = json!(pasted);
         }
@@ -168,7 +168,7 @@ pub fn turn(l: &Label, a: &Around, now: u64) -> String {
         Speaker::Owner => {
             let pasted = l.parts.iter().filter(|p| matches!(p, Part::Pasted(_))).count();
             let pictures = super::pictures::names(&l.parts).len();
-            let (said, shown) = match (pasted, l.parts.len() - pasted - pictures) {
+            let (said, shown) = match (pasted, l.parts.iter().filter(|p| matches!(p, Part::Typed(_))).count()) {
                 (0, 0) if pictures > 0 => ("no words", vec![]),
                 (0, _) => ("typed", vec![]),
                 (_, 0) => ("all of it pasted, not their words", vec![]),

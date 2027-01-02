@@ -196,7 +196,7 @@ pub struct Goes {
 }
 
 fn said(t: &Turn) -> Said {
-    let of = |pasted: bool| t.parts.iter().filter(move |p| !matches!(p, Part::Picture(_)) && matches!(p, Part::Pasted(_)) == pasted).map(Part::text);
+    let of = |pasted: bool| t.parts.iter().filter(move |p| if pasted { matches!(p, Part::Pasted(_)) } else { matches!(p, Part::Typed(_)) }).map(Part::text);
     let typed = of(false).collect::<Vec<_>>().join("\n");
     let text = if typed.is_empty() { of(true).collect::<Vec<_>>().join("\n") } else { typed };
     let text = if text.is_empty() { "A picture".into() } else { text };

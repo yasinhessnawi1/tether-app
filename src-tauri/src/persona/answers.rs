@@ -13,7 +13,7 @@ use super::overview::{self, Refs, Sources, Target};
 use super::projects::{self, Known, Sight};
 use super::said::{self, Reported};
 use super::speak::sees;
-use super::{lock, pictures, tools, Id, Personas, ProjectId};
+use super::{lock, pictures, Id, Personas, ProjectId};
 use crate::desk::HERE;
 use crate::{ask, sessions, shelf, util};
 
@@ -98,7 +98,7 @@ impl Personas {
             let sight = Sight { known: &known, open: &open, one: false };
             let (name, at) = self.kept(id, dir, |k| pictures::find(k.talk.theirs().filter(|t| sees(id, t, sight)), &a.id))?.ok_or("This picture is not there. Its short name stands in the message: i- and eight signs.")?;
             let (shows, kind) = pictures::show(dir, &name)?;
-            return Ok(json!({ "ok": true, "id": a.id, "from": format!("the owner showed it on {}", said::clock(at)), tools::PICTURE: { "data": shows, "mimeType": kind } }));
+            return Ok(json!({ "ok": true, "id": a.id, "from": format!("the owner showed it on {}", said::clock(at)), pictures::IN_ANSWER: { "data": shows, "mimeType": kind } }));
         }
         let (to, project) = {
             let refs = lock(refs);

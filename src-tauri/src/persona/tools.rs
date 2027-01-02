@@ -11,8 +11,6 @@ use super::door;
 
 /// The name of the server for Claude.
 pub const NAME: &str = "persona";
-/// In an answer: a picture, which Claude gets as one.
-pub const PICTURE: &str = "picture";
 const SOON: Duration = Duration::from_secs(5);
 /// A look at every machine takes some seconds.
 const CALL: Duration = Duration::from_secs(60);
@@ -126,7 +124,7 @@ fn reply(line: &str, ask: impl FnOnce(Value) -> Option<Result<Value, String>>) -
                 Some(Err(why)) => json!({ "ok": false, "why": why }),
                 None => json!({ "ok": false, "why": "Tether does not answer." }),
             };
-            let picture = out.as_object_mut().and_then(|o| o.remove(PICTURE));
+            let picture = out.as_object_mut().and_then(|o| o.remove(super::pictures::IN_ANSWER));
             let mut content = vec![json!({ "type": "text", "text": out.to_string() })];
             content.extend(picture.map(|p| json!({ "type": "image", "data": p["data"], "mimeType": p["mimeType"] })));
             json!({ "content": content, "isError": out["ok"] != true })

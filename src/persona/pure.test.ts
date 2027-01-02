@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import type { PersonaGoes, PersonaNote, PersonaProject, PersonaShown, PersonaState, PersonaStill, PersonaTick, PersonaTurn } from "../api";
 import { foldsOf } from "./parts";
-import { ACCOUNT_TEXTS, accountLine, askedFor, busyOf, buttonsOf, calm, changedWords, countedLines, dayKey, dayLine, doingWord, draftOf, emptyLine, folderLine, folderList, fromLine, goesLines, goneLine, hintLine, howLong, isForgotten, keyDoes, kindWord, leftOut, looks, mayWake, missing, movedUp, nameNote, needsTerminal, notedAt, noteActs, noteLine, ordered, partsOf, passedLine, pieces, projectSays, refName, setupTexts, shortTime, signedOut, sorted, stateLine, stillLine, timeOf, tooLong, turnActs, turnLine, usedLine, waitsOf, withOwn, type Draft } from "./pure";
+import { ACCOUNT_TEXTS, accountLine, askedFor, busyOf, buttonsOf, calm, changedWords, countedLines, dayKey, dayLine, doingWord, draftOf, emptyLine, folderLine, folderList, fromLine, goesLines, goneLine, hintLine, howLong, isForgotten, keyDoes, kindWord, leftOut, looks, mayWake, missing, movedUp, nameNote, needsTerminal, notedAt, noteActs, noteLine, ordered, partsOf, repliedTo, passedLine, pieces, projectSays, refName, setupTexts, shortTime, signedOut, sorted, stateLine, stillLine, timeOf, tooLong, turnActs, turnLine, usedLine, waitsOf, withOwn, type Draft } from "./pure";
 
 const HOUR = 3_600_000;
 const tick = (id: string, o: Partial<PersonaTick> = {}): PersonaTick => ({ id, name: id, folders: [{ machine: "this computer", here: true, folder: "/w/" + id }], open: false, seen: 1, sessions: 0, has_keeper: false, ...o });
@@ -235,6 +235,10 @@ describe("the field", () => {
     expect(partsOf([{ text: "a page", own: false }, { text: "my list", own: true }, { text: " \n", own: false }], "What do you think?")).toEqual([{ pasted: "a page" }, { typed: "my list" }, { typed: "What do you think?" }]);
     expect(partsOf([], "  \n ")).toEqual([]);
     expect(partsOf([{ text: "beds.png", own: false, picture: "iVBOR" }], "")).toEqual([{ picture: "iVBOR" }]);
+    const first = { n: 1, at: 5, parts: [{ typed: "The **beds** lie north" }], answer: { at: 6, text: "All `twelve`.", names: {} } } as unknown as PersonaTurn;
+    expect(repliedTo({ n: 1, at: 5, mine: true, place: [4, 16] }, first)).toBe("beds lie");
+    expect(repliedTo({ n: 1, at: 5, mine: false }, first)).toBe("All twelve.");
+    expect([repliedTo({ n: 1, at: 6, mine: true }, first), repliedTo({ n: 2, at: 5, mine: true }, undefined)]).toEqual([null, null]);
     expect(tooLong([{ picture: "a".repeat(20_001) }])).toBeNull();
     expect(partsOf([{ text: "a page", own: false }], "")).toEqual([{ pasted: "a page" }]);
   });

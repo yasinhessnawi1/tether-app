@@ -13,6 +13,8 @@ use crate::peer::store::write_private;
 use crate::talk::lists;
 
 const DIR: &str = "pictures";
+/// In the answer to a tool: a picture, which Claude gets as one.
+pub const IN_ANSWER: &str = "picture";
 /// In bytes. The page makes a larger one smaller, and the way to the persona's tools takes no more.
 pub const MOST: usize = 1_200_000;
 /// Of a file before the page has made it smaller.

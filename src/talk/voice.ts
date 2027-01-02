@@ -1,6 +1,7 @@
 // Speaking to a session from its page. The person holds the button, or Space in the empty box, and the words come into
 // the box when they let go. They are never sent from here. Claude's own voice writes them down where it can; where it
 // cannot, Tether's own does, on a Mac.
+import { hush } from "../say";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "../api";
 import { h } from "../dom";
@@ -141,6 +142,8 @@ export class Voice {
 
   async press(): Promise<void> {
     if (this.run || !this.hands.front()) return;
+    // It would hear what is read aloud.
+    hush();
     const mine = (this.holds = {});
     // It may be on by now.
     if (this.can !== "hold" && !this.which) {

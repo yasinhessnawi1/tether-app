@@ -11,6 +11,8 @@ export interface Written {
   waiting: Waiting[];
   /** Nothing goes by itself until the person says so: after Stop, or when one did not arrive. */
   held: boolean;
+  /** The message that the draft is a reply to, in the lines that Claude gets. */
+  quote?: string | null;
   /** The draft that was put aside for another one. */
   aside?: string | null;
   /** Long texts that stand in the draft by their mark alone. */
@@ -20,6 +22,8 @@ export interface Written {
 /** One that goes with the next message. It has a name once it lies with the session. */
 export interface Picture { name: string; title: string; url: string }
 
+const isCommand = (text: string): boolean => /^\s*[/!]/.test(text);
+
 export const nothing = (): Written => ({ draft: "", waiting: [], held: false, aside: null, pasted: {} });
 
 /** From what was saved. Broken, or of another version: nothing. After a start of the app nothing goes by
@@ -27,7 +31,7 @@ export const nothing = (): Written => ({ draft: "", waiting: [], held: false, as
 export function restored(raw: unknown): Written {
   const k = (raw && typeof raw === "object" ? raw : {}) as Partial<Written>;
   const waiting = (Array.isArray(k.waiting) ? k.waiting : []).filter((w) => typeof w?.text === "string" && (w.text.trim() || w.pictures?.length)).map((w, i) => ({ id: i + 1, text: w.text, ...(Array.isArray(w.pictures) && w.pictures.length && w.pictures.every((p) => typeof p === "string") ? { pictures: w.pictures } : {}), ...(w.foreign === true ? { foreign: true } : {}) }));
-  return { draft: typeof k.draft === "string" ? k.draft : "", waiting, held: waiting.length > 0, aside: typeof k.aside === "string" ? k.aside : null, pasted: Object.fromEntries(Object.entries(k.pasted && typeof k.pasted === "object" ? k.pasted : {}).filter(([, v]) => typeof v === "string")) };
+  return { draft: typeof k.draft === "string" ? k.draft : "", waiting, held: waiting.length > 0, ...(typeof k.quote === "string" ? { quote: k.quote } : {}), aside: typeof k.aside === "string" ? k.aside : null, pasted: Object.fromEntries(Object.entries(k.pasted && typeof k.pasted === "object" ? k.pasted : {}).filter(([, v]) => typeof v === "string")) };
 }
 
 export class Queue {
@@ -66,6 +70,16 @@ export class Queue {
     return this.folds(draft).reduce((t, f) => t.replace(f.mark, () => f.text), draft);
   }
 
+  quote(lines: string | null): void {
+    this.kept.quote = lines;
+    this.changed();
+  }
+  /** What goes to Claude. A command stays one: it goes without what is quoted, and that waits for the next message. */
+  whole(draft: string): string {
+    const text = this.unfold(draft);
+    return this.kept.quote && !isCommand(text) ? `${this.kept.quote}\n\n${text}` : text;
+  }
+
   /** What the box holds when something is picked for it. Words of the person that would go are put aside, or stay
    *  above it when something is put aside already. Those it was looked for with are in it. */
   picked(text: string): string {
@@ -78,7 +92,8 @@ export class Queue {
 
   /** What was sent goes from the box, and not what the person has written meanwhile. */
   sent(text: string): void {
-    if (this.kept.draft !== text && this.unfold(this.kept.draft) !== text) return;
+    if (this.kept.draft !== text && this.unfold(this.kept.draft) !== text && this.whole(this.kept.draft) !== text) return;
+    if (!isCommand(text)) this.kept.quote = null;
     // One that was put aside still has its long texts.
     const { aside } = this.kept;
     if (this.kept.pasted) this.kept.pasted = aside ? Object.fromEntries(this.folds(aside).map((f) => [f.mark, f.text])) : {};
