@@ -654,6 +654,30 @@ mod tests {
 
     const PUSH: &str = "git push origin main";
 
+    /// Restart on the page: another program for the same session, in the same terminal, and nothing is said to it.
+    #[test]
+    fn a_restart_changes_nothing_of_who_had_the_last_word() {
+        for rights in [false, true] {
+            let s = Set::new(&format!("guard-restart-{rights}"), rights);
+            let restarts = || {
+                std::thread::sleep(Duration::from_millis(3));
+                s.guard.starts(TAB, &First { words: None, by: By::Nobody, session: Some("s".into()), kept: false });
+                s.guard.answer(Some(TAB), &json!({ "starts": true, "session": "s", "source": "resume" }), Rest::default());
+            };
+            s.persona("one");
+            restarts();
+            s.prompt("two", "<task-notification>");
+            assert!(!s.runs("two", PUSH), "{rights}: a restart ends no mark");
+            // Nothing in this turn was looked at by the guard.
+            s.owner("three");
+            restarts();
+            s.prompt("four", "<task-notification>");
+            assert_eq!(s.runs("four", PUSH), !rights, "the person had the last word, and nobody began this one");
+            s.owner("five");
+            assert!(s.runs("five", PUSH), "{rights}");
+        }
+    }
+
     /// A person's turn has ended the mark, and then one began by itself. No right is given, so only what counts as a
     /// persona's is held.
     fn runs_by_itself(name: &str) -> Set {

@@ -711,7 +711,13 @@ impl Guard {
     /// Another program begins in this terminal. What was on its way to the one before is gone.
     pub(crate) fn starts(&self, tab: &str, first: &First) {
         let mut s = self.lock();
+        // The same session goes on in the same terminal: what the person has said in it stays theirs.
+        let same = first.session.is_some() && s.known.here.get(tab).map(|h| &h.session) == first.session.as_ref();
+        let came = s.known.came.remove(tab).filter(|_| same);
         s.forget(tab);
+        if let Some(came) = came {
+            s.known.came.insert(tab.into(), came);
+        }
         if first.kept {
             s.kept.insert(tab.into(), true);
         }
