@@ -3162,6 +3162,11 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
           await click(one(".tk-strip button", "0: Dismiss"));
           await must(() => /has changed/.test(shown(".tk-note-line")[0]?.textContent ?? "") && /Another note/.test(strip()), () => "after another note: " + strip());
           if (digits.length !== 3) throw new Error("a digit went to another note");
+          // The recap and the list of agents, as Claude Code 2.1.358 draws them: the page has both in places of its own.
+          const once = ["\u25CF Two beds are free.", "", "\u203B recap: Two beds were counted. (disable recaps in /config)", "", rule, "\u276F ", rule, "  my own line", "  \u2191/\u2193 to select", "", "\u276F \u25CF main", "  \u25EF general-purpose  Looks at the beds   2s", "  \u2193 4 more"];
+          await new Promise<void>((r) => claude.frontTab()!.view.term.write("\x1b[2J\x1b[H" + once.join("\r\n"), r));
+          await must(() => strip() === "my own line", () => "with the recap and the agents the strip says " + strip());
+          await picture("dark-page-strip-once");
           await new Promise<void>((r) => claude.frontTab()!.view.term.write("\x1b[2J\x1b[H", r));
           await must(() => !shown(".tk-strip").length, "the strip stays");
         } finally {
