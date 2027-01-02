@@ -2388,6 +2388,78 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await count("Stop counting", /Counting is off/);
     await count("Delete what was counted", /off *Nothing\./);
     await count("Count again", /Stop counting/);
+    // What its sessions may do without the person: read, marked, given by a key, and taken back.
+    const card = () => shown(".psn-rights").map((e) => e.textContent).join(" ");
+    await must(() => !!button("See the card", ".psn-may"), () => "no project has a card for its right: " + gist(rootText()));
+    await unfold(".psn-may");
+    if (env.pictures) {
+      await inView(".psn-may", "dark-persona-may");
+      await wants("Light");
+      await inView(".psn-may", "light-persona-may");
+      await wants("Dark");
+    }
+    await press("See the card", ".psn-may");
+    await must(() => /branch live/.test(card()) && !!button("Give this right", ".psn-rights"), () => "the card does not come: " + gist(card(), 30) + gist(shown(".psn-problem").map((e) => e.textContent).join(" ")), 15000);
+    for (const what of ["Not given.", "example-org/garden-map", "branch main", "every push, by preview.yml", "names an environment", "gh workflow run print.yml --ref main", "make deploy-dev", "A session wanted this.", "These worktrees lie elsewhere", "trees/new-beds", "5 not marked", "Merge of #12 into main", "GitHub"]) if (!card().includes(what)) throw new Error(`the card does not say ${what}: ` + gist(card(), 40));
+    const choices = () => all(".psn-way select") as HTMLSelectElement[];
+    if (/every push, by test\.yml/.test(card())) throw new Error("an ordinary test has to be marked");
+    if (env.pictures) {
+      await picture("dark-persona-right");
+      await wants("Light");
+      await picture("light-persona-right");
+      await wants("Dark");
+      await inView(".psn-way", "dark-persona-right-marks");
+      await inView(".psn-rights .psn-foot", "dark-persona-right-end");
+    }
+    // The button comes before all that is only good to know, and that is one line until it is opened.
+    const lowest = choices().at(-1)!, fold = shown(".psn-gaps")[0] as HTMLDetailsElement | undefined;
+    const give = button("Give this right", ".psn-rights")!;
+    const after = (a: Node, b: Node) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+    if (!fold || fold.open || !after(lowest, give) || !after(give, fold)) throw new Error("the button is not right after the marks");
+    fold.open = true;
+    if (!/stops mistakes/.test(card())) throw new Error("the card does not say what the guard is not");
+    if (env.pictures) await inView(".psn-gaps", "dark-persona-right-gaps");
+    fold.open = false;
+    const marked: Record<string, string> = { "way branch main": "test", "way branch live": "production", "way make deploy-dev": "test" };
+    for (const way of choices()) {
+      const to = marked[way.dataset.key ?? ""];
+      if (!to) continue;
+      way.value = to;
+      way.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    // Another branch by hand: it is production from the start, and without a mark the card says that it goes through.
+    const pick = choices().find((s) => s.dataset.key === "another");
+    if (!pick || ![...pick.options].some((o) => o.value === "site")) throw new Error("no other branch can be marked");
+    pick.value = "site";
+    pick.dispatchEvent(new Event("change", { bubbles: true }));
+    const site = choices().find((s) => s.dataset.key === "way branch site");
+    if (site?.value !== "production" || document.activeElement !== site || site.options[0].text !== "Not marked: goes through") throw new Error("another branch is not asked about as production");
+    if (env.pictures) await inView('[data-key="way branch site"]', "dark-persona-right-another");
+    await sleep(700);
+    button("Give this right", ".psn-rights")!.click();
+    await sleep(700);
+    if (button("Take it back", ".psn-rights")) throw new Error("a click that no hand made gave it");
+    button("Give this right", ".psn-rights")!.focus();
+    await key(KEY.enter);
+    await must(() => !!button("Take it back", ".psn-rights"), () => "a key does not give it: " + gist(card()) + gist(shown(".psn-problem").map((e) => e.textContent).join(" ")), 15000);
+    if (choices().filter((s) => s.value).length !== 4) throw new Error("the marks are not kept");
+    if (env.pictures) {
+      shown(".psn-body")[0].scrollTop = 0;
+      await picture("dark-persona-right-given");
+      await resize(SMALL);
+      await inView(".psn-way", "dark-persona-right-small");
+      await wants("Light");
+      await inView(".psn-rights .psn-foot", "light-persona-right-small-end");
+      await wants("Dark");
+      await resize(LARGE);
+    }
+    await sleep(700);
+    button("Take it back", ".psn-rights")!.focus();
+    await key(KEY.enter);
+    await must(() => /Not given\./.test(card()) && !button("Take it back", ".psn-rights"), () => "it is not taken back: " + gist(card()), 15000);
+    await sleep(300);
+    await key(KEY.escape);
+    await must(() => !shown(".psn-rights").length && /Nothing is given/.test(rootText()), () => "Escape does not lead back: " + gist(rootText()));
     // One for the garden: read first, then made by a click, and looked at by keyboard. Nobody wakes.
     const names = () => shown(".psn-name").map((e) => e.textContent ?? "");
     if (names().length) throw new Error("there is a keeper that nobody made: " + names().join(", "));
@@ -2431,6 +2503,19 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await must(() => shown(".psn-root").length === 0, "the same key does not lead back");
     await keyboardIn(".lay-claude", "after the way back");
     return "set up, shown, one message forgotten, and left by keyboard";
+  });
+
+  await check("a turn without its guard", async () => {
+    const rows = () => shown(".wts-row").filter((e) => /guard was not there/.test(e.textContent ?? ""));
+    const all = await api.ptyList();
+    const map = all.find((p) => /Draw the garden map/.test(p.note)) ?? all[0];
+    if (!map) throw new Error("no terminal runs");
+    await emit("tether://missed", { [map.id]: { at: Date.now(), text: "A persona set this going, and Tether's guard was not there. Tether has stopped it." } });
+    await must(() => rows().length === 1, () => "it does not stand under Needs you: " + gist(shown(".wts").map((e) => e.textContent).join(" ")));
+    if (env.pictures) await picture("dark-guard-missed");
+    await emit("tether://missed", {});
+    await must(() => rows().length === 0, "it stays after the person has seen to it");
+    return "it needs the person, until they have seen to it";
   });
 
   await check("the one to talk to, awake", async () => {
@@ -3052,11 +3137,12 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       let works = false;
       let suggests: string | undefined;
       let agents = false;
+      let theirs: string | undefined;
       const real = { list: api.talkList, look: api.talkLook, mode: api.talkMode };
       api.talkList = async (_, what) => lists[what] ?? [];
       api.talkLook = async (tab, had) => {
         const s = await real.look(tab, had);
-        return "facts" in s ? { ...s, facts: { ...s.facts, live: true, blocks: null, suggests, agents, state: works ? "answers" : s.facts.state } } : s;
+        return "facts" in s ? { ...s, facts: { ...s.facts, live: true, blocks: null, suggests, agents, theirs, state: works ? "answers" : s.facts.state } } : s;
       };
       try {
         const row = () => one(".tk-row").textContent ?? "";
@@ -3532,6 +3618,24 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
             works = false;
           }
           await must(() => !shown(".tk-next").length && /Ready/.test(one(".tk-state").textContent ?? ""), "it still waits");
+          // Words of a persona that Claude refused stand in its own box. One button takes them away.
+          const theirNote = () => shown(".tk-note-line").map((e) => e.textContent).join(" ");
+          const goEmpty = api.talkEmpty;
+          let emptied = 0;
+          api.talkEmpty = async () => (emptied++, (theirs = undefined), "emptied");
+          theirs = "Tilda";
+          try {
+            await must(() => /are from Tilda, not yours/.test(theirNote()), () => "the page does not say whose words stand there: " + theirNote(), 8000);
+            await picture("dark-page-theirs");
+            await wants("Light");
+            await picture("light-page-theirs");
+            await wants("Dark");
+            await click(one(".tk-note-line button", "Empty the box"));
+            await must(() => emptied === 1 && !/Tilda/.test(theirNote()), () => "they are still there: " + theirNote());
+          } finally {
+            theirs = undefined;
+            api.talkEmpty = goEmpty;
+          }
         } finally {
           api.talkSend = send;
           api.clipboardWrite = copy;

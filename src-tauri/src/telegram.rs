@@ -1763,7 +1763,7 @@ mod tests {
         // The end of an answer that asks. There is nothing to tap, and a reply is typed at its prompt.
         let typed = Arc::new(Mutex::new(Vec::new()));
         let (t, b) = (Arc::clone(&typed), bot.clone());
-        asks.on_words(move |_, text| {
+        asks.on_words(move |_, text, _| {
             // The sender looks while it is typed: the question is still open.
             b.round(0, Duration::ZERO);
             if text == "/exit" {

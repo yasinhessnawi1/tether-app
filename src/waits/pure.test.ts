@@ -51,6 +51,11 @@ describe("the queue", () => {
     expect(text({ tabs: [tab("s1", { error: true, msg: "x" })], list: [row("s1", { signedOut: "Studio" })] })).toBe("Sign in again: Studio");
   });
 
+  it("writes what Tether says itself whole and without quotes", () => {
+    const said = "A persona set this going, and Tether's guard was not there. Tether has stopped it.";
+    expect(q({ tabs: [tab("s1", { msg: said, why: said, error: true, since: 5 })] })[0]).toMatchObject({ text: said, error: true, at: 5, tab: "t-s1" });
+  });
+
   it("writes what Claude's hook says as it is, with what cannot be seen made seen", () => {
     expect(askText(question("Which time zone?"))).toBe("Which time zone?");
     expect(askText(question("a\u202Eb"))).toBe("a<U+202E>b");

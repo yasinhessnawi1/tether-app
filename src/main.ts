@@ -249,6 +249,8 @@ function start(): void {
   // ---- Claude tabs -------------------------------------------------------
 
   const tabRecs = new Map<string, TabRec>();
+  /** Turns of a persona at which no guard was there, by terminal. */
+  let missed: Record<string, { at: number; text: string } | undefined> = {};
   let activeClaudeKey: string | null = null;
   let tabSeq = 0;
   const exitCalls = new Map<string, () => void>();
@@ -820,19 +822,27 @@ function start(): void {
       const key = tabRunning(s);
       return key === null ? null : (claudeTabs?.says(key) ?? null);
     },
-    asking: () =>
-      [
-        // First: it says more than what the terminal itself does.
+    asking() {
+      const told = claudeTabs?.asking() ?? [];
+      // Before what the terminal says itself.
+      const alone = (claudeTabs?.list() ?? []).flatMap((t) => {
+        const m = t.pty === null ? undefined : missed[t.pty];
+        return m ? [{ key: t.key, tab: t.pty!, title: t.title, error: true, msg: m.text, since: m.at, why: m.text }] : [];
+      });
+      return [
+        ...alone,
+        // It says more than what the terminal itself does.
         ...(claudeTabs?.list() ?? []).flatMap((t) => {
-          const s = t.pty && farNeeds.get(t.pty);
+          const s = t.pty && !missed[t.pty] && farNeeds.get(t.pty);
           return s ? [{ key: t.key, tab: t.pty!, title: t.title, error: false, msg: "", ...s }] : [];
         }),
-        ...(claudeTabs?.asking() ?? []),
+        ...told.filter((t) => !missed[t.tab]),
         ...[...stuck].filter(([key]) => claudeTabs?.has(key) && !claudeTabs.isRunning(key)).map(([key, s]) => ({ key, tab: STUCK + key, title: s.title, error: false, msg: "", since: s.since, why: s.why })),
       ].map(({ key, ...t }) => {
         const rec = tabRecs.get(key);
         return { ...t, machine: rec?.machine ?? "local", id: rec?.session?.sessionId ?? null };
-      }),
+      });
+    },
     settings: (at) => sessions && openSettings(ctx, settingsHost(sessions), at),
     command: (id) => does[id](),
     moveSession,
@@ -1542,6 +1552,10 @@ function start(): void {
   listen<string>("tether://command", ({ payload: id }) => {
     if (isCommand(id)) run(id, "menu");
   }).catch((e: unknown) => void log("error", "listen command: " + errText(e)));
+  listen<typeof missed>("tether://missed", ({ payload }) => {
+    missed = payload;
+    ctx.emit("tab-says", undefined);
+  }).catch((e: unknown) => void log("error", "listen missed: " + errText(e)));
   onAppEvent("tether://update-ready", () => void updates?.look());
   onAppEvent("tether://update-check", () => byMenu(() => void updates?.check()));
   onAppEvent("tether://quit-requested", () => {

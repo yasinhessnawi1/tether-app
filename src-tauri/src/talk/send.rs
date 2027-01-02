@@ -12,6 +12,7 @@ use serde::Serialize;
 use super::{keys, rows, State, WHOLE};
 use crate::pty::{Doing, PtyManager, Turn};
 use crate::gate::{No, Step, Way};
+use crate::guard::By;
 use crate::standing::Beside;
 
 /// A key that comes with a paste is taken for a part of it.
@@ -28,6 +29,8 @@ const TURN_MS: u64 = 5000;
 /// So long Claude may take to read a picture, and to show another mode.
 const PICTURE_MS: u64 = 5000;
 const MODE_MS: u64 = 1500;
+/// So many lines of a box are taken away.
+const CLEARS: usize = 20;
 /// What the person can choose. That Claude asks for nothing at all is chosen in the terminal.
 const MODES: [&str; 4] = ["default", "acceptEdits", "plan", "auto"];
 
@@ -57,6 +60,8 @@ pub enum Outcome {
     Busy,
     Ended,
     Stopped,
+    /// Nothing stands in Claude's box any more.
+    Emptied,
     /// Stopped before Claude had said a word: the message stands in Claude's own box again.
     Back,
     /// It still runs after the key.
@@ -450,6 +455,33 @@ fn hand(w: &mut impl World, text: &str) -> Outcome {
 }
 
 /// Stops the answer, with one key and never a second: at the prompt two of them open something else.
+/// Empties Claude's box, for the person who has just asked for that.
+fn clear(w: &mut impl World) -> Outcome {
+    match w.state() {
+        State::Ended => return Outcome::Ended,
+        State::Asks => return Outcome::Asks,
+        State::Answers => return Outcome::Works,
+        _ => {}
+    }
+    // From its end: each time the line before the cursor goes. Without the mod nobody says when it is empty.
+    let mut read = None;
+    for _ in 0..CLEARS {
+        if let Err(why) = w.press(Way::Clear, Step::Go, b"\x05\x15") {
+            return why.into();
+        }
+        w.wait(LOOK_MS);
+        read = w.box_text();
+        if read.as_deref() == Some("") {
+            break;
+        }
+    }
+    if read.is_some_and(|t| !t.is_empty()) {
+        return Outcome::Typed;
+    }
+    w.touch(false);
+    Outcome::Emptied
+}
+
 fn stop(w: &mut impl World, key: &[u8]) -> Outcome {
     match w.state() {
         State::Answers => {}
@@ -649,6 +681,8 @@ struct Here<'a> {
     script: Option<(PathBuf, u64)>,
     /// The key that sends, and what the person says with it.
     says: Option<(Vec<u8>, String)>,
+    /// The page is on a paired machine.
+    afar: bool,
     /// There is a key that sends, and no question takes it for an answer.
     safe: bool,
 }
@@ -714,7 +748,9 @@ impl World for Here<'_> {
     }
 
     fn press(&mut self, way: Way, step: Step, keys: &[u8]) -> Result<(), No> {
-        let words = self.says.as_ref().filter(|(key, _)| step == Step::Go && key == keys).map(|(_, words)| words.as_str());
+        // Nobody here can say who sits at a paired machine, so to the guard that is nobody.
+        let by = if self.afar { By::Nobody } else { By::Owner };
+        let words = self.says.as_ref().filter(|(key, _)| step == Step::Go && key == keys).map(|(_, words)| (by, words.as_str()));
         self.ptys.press(self.tab, &self.turn, way, step, keys, self.safe, words)
     }
 
@@ -793,17 +829,30 @@ pub enum Do<'a> {
     Stop,
     /// What was handed over goes at once.
     Now,
+    /// What stands in Claude's box goes away.
+    Empty,
 }
 
 /// `file`: Claude's own file about the process in this terminal.
-pub fn press(ptys: &PtyManager, tab: &str, file: PathBuf, what: Do) -> Result<Outcome, String> {
-    let (mut w, its, keys) = match begin(ptys, tab, file) {
+/// `afar`: the page is on a paired machine.
+pub fn press(ptys: &PtyManager, tab: &str, file: PathBuf, what: Do, afar: bool) -> Result<Outcome, String> {
+    let (mut w, its, keys) = match begin(ptys, tab, file, afar) {
         Ok(all) => all,
         Err(why) => return Ok(why),
     };
     let (text, empty) = match what {
         Do::Stop => return Ok(keys.stop.map_or(Outcome::NoKey, |k| stop(&mut w, &k))),
         Do::Now => return Ok(keys.now.filter(|_| super::map::sends(its.version.as_deref())).map_or(Outcome::NoKey, |k| now(&mut w, &k))),
+        Do::Empty if keys.vim => return Ok(Outcome::NoKey),
+        Do::Empty => {
+            ptys.put_back(tab);
+            let out = clear(&mut w);
+            // Where nobody can read the box, the guard goes on knowing what stood there.
+            if out == Outcome::Emptied {
+                ptys.empties(tab, &w.turn);
+            }
+            return Ok(out);
+        }
         Do::Say { text, empty, .. } | Do::Run { text, empty, .. } | Do::Show { text, empty, .. } => (crate::pty::pasteable(text), empty),
     };
     let text = text.trim();
@@ -850,7 +899,7 @@ pub fn press_digit(ptys: &PtyManager, tab: &str, file: PathBuf, n: u8, at: Optio
         return Err("that is no digit".into());
     }
     let asked = now();
-    let (mut w, its, keys) = match begin(ptys, tab, file) {
+    let (mut w, its, keys) = match begin(ptys, tab, file, false) {
         Ok(all) => all,
         Err(out) => return Ok(Digit { out, at: asked }),
     };
@@ -882,7 +931,7 @@ pub struct Spoken {
 
 pub(super) fn press_voice(ptys: &PtyManager, tab: &str, file: PathBuf, held: &super::voice::Held) -> Result<Spoken, String> {
     let not = |why| Ok(Spoken { why: Some(why), text: Some(String::new()), sent: false });
-    let (mut w, its, keys) = match begin(ptys, tab, file) {
+    let (mut w, its, keys) = match begin(ptys, tab, file, false) {
         Ok(all) => all,
         Err(why) => return not(why),
     };
@@ -903,7 +952,7 @@ pub(super) fn press_voice(ptys: &PtyManager, tab: &str, file: PathBuf, held: &su
 
 /// Turns Claude's own dictation on, held and not tapped, for the person who has just pressed for that.
 pub(super) fn voice_on(ptys: &PtyManager, tab: &str, file: PathBuf) -> Outcome {
-    let (mut w, its, keys) = match begin(ptys, tab, file) {
+    let (mut w, its, keys) = match begin(ptys, tab, file, false) {
         Ok(all) => all,
         Err(why) => return why,
     };
@@ -917,7 +966,7 @@ pub(super) fn voice_on(ptys: &PtyManager, tab: &str, file: PathBuf) -> Outcome {
 
 /// The permission mode after the person has chosen `want`, which can be another one. Words: why nothing was pressed.
 pub fn set_mode(ptys: &PtyManager, tab: &str, file: PathBuf, want: &str) -> Result<String, String> {
-    let (mut w, its, keys) = begin(ptys, tab, file).map_err(|why| if why == Outcome::Ended { "This session has ended." } else { NOT_NOW })?;
+    let (mut w, its, keys) = begin(ptys, tab, file, false).map_err(|why| if why == Outcome::Ended { "This session has ended." } else { NOT_NOW })?;
     if !super::map::sends(its.version.as_deref()) {
         return Err("Tether cannot do that with this version of Claude Code. Change it in the terminal.".into());
     }
@@ -926,7 +975,7 @@ pub fn set_mode(ptys: &PtyManager, tab: &str, file: PathBuf, want: &str) -> Resu
 }
 
 /// The one who speaks to this session now, what Claude writes of it, and the person's keys.
-fn begin<'a>(ptys: &'a PtyManager, tab: &'a str, file: PathBuf) -> Result<(Here<'a>, super::File, keys::Keys), Outcome> {
+fn begin<'a>(ptys: &'a PtyManager, tab: &'a str, file: PathBuf, afar: bool) -> Result<(Here<'a>, super::File, keys::Keys), Outcome> {
     let end = Instant::now() + Duration::from_millis(TURN_MS);
     let turn = loop {
         match ptys.turn(tab) {
@@ -936,7 +985,7 @@ fn begin<'a>(ptys: &'a PtyManager, tab: &'a str, file: PathBuf) -> Result<(Here<
             Some(None) => std::thread::sleep(Duration::from_millis(LOOK_MS)),
         }
     };
-    let mut w = Here { ptys, tab, turn, file, script: None, says: None, safe: false };
+    let mut w = Here { ptys, tab, turn, file, script: None, says: None, afar, safe: false };
     let its = w.its().ok_or(Outcome::Works)?;
     let config = w.file.parent().and_then(|p| p.parent()).map(PathBuf::from).unwrap_or_default();
     let keys = keys::of(&config, std::path::Path::new(&its.cwd));
@@ -1023,6 +1072,9 @@ mod tests {
                 self.boxed = Some(if spaces < 5 { " ".repeat(spaces) } else { self.spoken.into() });
             }
             self.pressed.push((self.now, keys.to_vec()));
+            if keys == LINE {
+                self.boxed = self.boxed.take().map(|b| b.rsplit_once('\n').map_or("", |(before, _)| before).to_string());
+            }
             if keys == KEY && self.empties {
                 self.boxed = Some(String::new());
             }
@@ -1085,6 +1137,7 @@ mod tests {
 
     const KEY: &[u8] = b"\x18\r";
     const MODE: &[u8] = b"\x1b[Z";
+    const LINE: &[u8] = b"\x05\x15";
 
     fn keys(p: &Play) -> usize {
         p.pressed.iter().filter(|(_, k)| k == KEY).count()
@@ -1096,6 +1149,18 @@ mod tests {
         assert_eq!(message(&mut p, "one\ntwo", KEY), Outcome::Sent);
         assert_eq!(p.pressed, [(0, b"\x1b[200~one\ntwo\x1b[201~".to_vec()), (150, KEY.to_vec())]);
         assert!(!p.touched);
+    }
+
+    #[test]
+    fn the_box_is_emptied_only_at_its_prompt() {
+        let mut p = Play { boxed: Some("one\ntwo\nthree".into()), touched: true, ..Play::default() };
+        assert_eq!((clear(&mut p), p.pressed.len(), p.touched, p.boxed.as_deref()), (Outcome::Emptied, 3, false, Some("")));
+        let mut p = Play { touched: true, ..Play::default() };
+        assert_eq!((clear(&mut p), p.pressed.len(), p.touched), (Outcome::Emptied, CLEARS, false), "nobody can read it");
+        for (state, want) in [(State::Asks, Outcome::Asks), (State::Answers, Outcome::Works), (State::Ended, Outcome::Ended)] {
+            let mut p = Play { states: vec![(0, state)], touched: true, ..Play::default() };
+            assert_eq!((clear(&mut p), p.pressed.len(), p.touched), (want, 0, true), "{state:?}");
+        }
     }
 
     #[test]

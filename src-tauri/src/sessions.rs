@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -1232,6 +1232,39 @@ fn asks_in(files: &[String], session_id: &str, alive: impl Fn(u32) -> bool) -> O
 /// Something was said in this session, so that it can be resumed.
 pub(crate) fn has_conversation(session_id: &str) -> bool {
     transcripts(session_id).iter().any(|p| fs::metadata(p).is_ok_and(|m| m.len() > 0))
+}
+
+/// Nothing of this session is here any more, for certain: every account could be looked through, and nobody runs or
+/// moves it.
+pub(crate) fn is_gone(session_id: &str) -> bool {
+    let Ok(all) = profiles::profile_dirs("local") else { return false };
+    let dirs: Vec<PathBuf> = all.iter().map(|d| PathBuf::from(&d.dir)).collect();
+    is_gone_from(&dirs, session_id) && local_live_pids(session_id).is_empty() && !crate::moving::went(session_id) && crate::moving::on_its_way(session_id).is_none()
+}
+
+fn is_gone_from(dirs: &[PathBuf], session_id: &str) -> bool {
+    let file = format!("{session_id}.jsonl");
+    let none = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+    let not_in = |dir: &PathBuf| -> bool {
+        // An account whose folder is not there may lie on a disk that is away.
+        if !fs::metadata(dir).is_ok_and(|m| m.is_dir()) {
+            return false;
+        }
+        let projects = match fs::read_dir(dir.join("projects")) {
+            Ok(all) => all,
+            // A link that leads nowhere is not the same as no folder.
+            Err(e) => return none(&e) && fs::symlink_metadata(dir.join("projects")).is_err_and(|e| none(&e)),
+        };
+        projects.into_iter().all(|p| {
+            let Ok(p) = p.map(|p| p.path()) else { return false };
+            match fs::metadata(&p) {
+                Ok(m) if m.is_dir() => fs::read_dir(&p).is_ok() && fs::symlink_metadata(p.join(&file)).is_err_and(|e| none(&e)),
+                Ok(_) => true,
+                Err(_) => false,
+            }
+        })
+    };
+    !dirs.is_empty() && dirs.iter().all(not_in)
 }
 
 pub(crate) fn transcripts(session_id: &str) -> Vec<std::path::PathBuf> {
@@ -2641,5 +2674,36 @@ mod tests {
         assert_eq!(scan_notes("notes-vm").len(), 1);
         set_notes("notes-vm", NOTES_LOGINS, Vec::new());
         assert!(scan_notes("notes-vm").is_empty());
+    }
+
+    #[test]
+    fn a_session_is_gone_only_where_all_could_be_looked_through() {
+        let d = std::env::temp_dir().join(format!("tether-gone-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        let (one, two) = (d.join("one"), d.join("two"));
+        for at in ["one/projects/shop", "two"] {
+            fs::create_dir_all(d.join(at)).unwrap();
+        }
+        fs::write(one.join("projects/shop/a.jsonl"), "").unwrap();
+        fs::write(one.join("projects/note.txt"), "").unwrap();
+        let gone = |dirs: &[&PathBuf], id: &str| is_gone_from(&dirs.iter().map(|d| (*d).clone()).collect::<Vec<_>>(), id);
+        assert!(gone(&[&one, &two], "b") && !gone(&[&one, &two], "a"));
+        assert!(!gone(&[], "b") && !gone(&[&one, &d.join("away")], "b"), "its disk may be away");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{symlink, PermissionsExt};
+            let may = |at: &Path, mode: u32| fs::set_permissions(at, fs::Permissions::from_mode(mode)).unwrap();
+            let shop = one.join("projects/shop");
+            may(&shop, 0o000);
+            // Who may read everything sees it all the same.
+            let blind = fs::read_dir(&shop).is_err();
+            assert!(!blind || !gone(&[&one], "b"));
+            may(&shop, 0o700);
+            symlink(d.join("away"), one.join("projects/far")).unwrap();
+            assert!(!gone(&[&one], "b"), "a project that lies on another disk");
+            symlink(d.join("away"), two.join("projects")).unwrap();
+            assert!(!gone(&[&two], "b"));
+        }
+        fs::remove_dir_all(&d).unwrap();
     }
 }

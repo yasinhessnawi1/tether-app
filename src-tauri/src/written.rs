@@ -173,8 +173,9 @@ fn sayable(text: &str) -> Result<&str, String> {
     Ok(text)
 }
 
-/// Types the person's answer into its session, and only as an answer to this question.
-pub fn tell(ptys: &PtyManager, ask: &Ask, text: &str) -> Result<(), String> {
+/// Types the person's answer into its session, and only as an answer to this question. `by`: whose the turn is
+/// that begins with it.
+pub fn tell(ptys: &PtyManager, ask: &Ask, text: &str, by: crate::guard::By) -> Result<(), String> {
     const ON: &str = "The session has gone on. Look at its tab.";
     let text = sayable(text)?;
     let tab = ask.tab.as_deref().ok_or(ON)?;
@@ -183,7 +184,7 @@ pub fn tell(ptys: &PtyManager, ask: &Ask, text: &str) -> Result<(), String> {
         None if ptys.doing(tab) == Some(Doing::Rests) && stands(ptys, ask) == Some(true) => {}
         _ => return Err(ON.into()),
     }
-    if ptys.nudge_for(crate::guard::By::Owner, tab, text) { Ok(()) } else { Err("It could not be sent. Open its tab: your words may stand at its prompt.".into()) }
+    if ptys.nudge_for(by, tab, text) { Ok(()) } else { Err("It could not be sent. Open its tab: your words may stand at its prompt.".into()) }
 }
 
 #[cfg(test)]
@@ -272,10 +273,10 @@ mod tests {
         assert_eq!(ptys.doing(&id), Some(Doing::Rests));
         let ask = |tab: &str| Ask { id: 1, tab: Some(tab.into()), session: SESSION.into(), cwd: "/".into(), tool: crate::ask::WRITTEN.into(), input: serde_json::json!({ "answer": "a" }), at: 0, machine: String::new(), label: String::new(), ..Ask::default() };
         assert_eq!(stands(&ptys, &ask(&id)), None);
-        assert!(tell(&ptys, &ask(&id), "yes").unwrap_err().contains("gone on"));
-        assert!(tell(&ptys, &ask("pty-none"), "yes").is_err());
+        assert!(tell(&ptys, &ask(&id), "yes", crate::guard::By::Owner).unwrap_err().contains("gone on"));
+        assert!(tell(&ptys, &ask("pty-none"), "yes", crate::guard::By::Owner).is_err());
         ptys.typed(&id, b"x");
-        assert!(tell(&ptys, &ask(&id), "yes").unwrap_err().contains("prompt"));
+        assert!(tell(&ptys, &ask(&id), "yes", crate::guard::By::Owner).unwrap_err().contains("prompt"));
         let _ = ptys.kill(&id);
     }
 }

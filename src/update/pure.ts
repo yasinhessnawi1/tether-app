@@ -11,6 +11,8 @@ export interface Moment {
   pages: number;
   /** The persona answers, or something written to it was not sent. */
   persona: boolean;
+  /** Projects with a right, which ends then. The person would have to give it again. */
+  rights: number;
   focused: boolean;
   fullscreen: boolean;
   /** On the Space (virtual desktop) in front. A window that opens again always lands there. */
@@ -27,15 +29,16 @@ const IDLE_S = 5 * 60;
 const PAGES_S = 30 * 60;
 
 export function mayRestart(m: Moment): boolean {
-  if (m.failed || m.dirty > 0 || m.asking || m.persona || m.fullscreen || !m.here) return false;
+  if (m.failed || m.dirty > 0 || m.asking || m.persona || m.rights > 0 || m.fullscreen || !m.here) return false;
   if (m.idleS >= (m.pages ? PAGES_S : IDLE_S)) return true;
   return !m.focused && m.awayS >= (m.pages ? PAGES_S : AWAY_S);
 }
 
 /** What a restart by hand would lose, as a question; null: nothing. */
-export function restartQuestion(c: { pages: number; persona?: { name: string; answers: boolean; draft: boolean } }): string | null {
+export function restartQuestion(c: { pages: number; rights?: number; persona?: { name: string; answers: boolean; draft: boolean } }): string | null {
   const lines = [
     c.pages > 0 ? "Web pages in tabs load again, so send or save what you are writing there first." : "",
+    c.rights ? `What you have given sessions of ${c.rights === 1 ? "a project" : `${c.rights} projects`} to do without you ends, until you give it again.` : "",
     c.persona?.answers ? `${c.persona.name} stops where it is; you can send that message again afterwards.` : "",
     c.persona?.draft ? `What you have written to ${c.persona.name} and not sent will be gone.` : "",
   ].filter(Boolean);

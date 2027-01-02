@@ -17,7 +17,7 @@
 .psn-name:hover { background: var(--bg-hover); }
 .psn-name.is-front { border-bottom-color: var(--accent); color: var(--fg); }
 .psn-lines { margin: 2px 0 10px; padding-left: 18px; list-style: disc; }
-.psn-lines > li { padding: 1px 0; }
+.psn-lines > li { padding: 2px 0; }
 .psn-birth .psn-add > .ses-input { flex: 1 1 auto; }
 .psn-main { flex: 1 1 auto; min-height: 0; display: flex; }
 .psn-main > [hidden] { display: none; }
@@ -79,3 +79,14 @@
 .psn-known .psn-add { margin-bottom: 6px; }
 .psn-known .psn-add > .ses-input { flex: 1 1 auto; }
 .psn-known [hidden] { display: none; }
+.psn-rights { outline: none; }
+.psn-rights code { font-family: var(--font-mono); font-size: calc(1.2 * var(--u)); }
+.psn-rights > .psn-head { flex-wrap: nowrap; align-items: flex-start; }
+.psn-rights .psn-at { margin-left: 0; }
+.psn-rights .psn-foot { flex-wrap: wrap; }
+.psn-rights h5 { margin-top: 1rem; }
+.psn-way { flex-wrap: wrap; align-items: center; }
+.psn-way > .ses-select { flex: 0 0 calc(17 * var(--u)); }
+.psn-warned, .psn-dim > .psn-warned { color: var(--psn-warn); }
+.psn-rights summary { cursor: pointer; }
+.psn-gaps { margin-top: 14px; }

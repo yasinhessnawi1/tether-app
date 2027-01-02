@@ -81,16 +81,29 @@ def tether(body, new, names):
 
 
 def these(body, names):
-    """"Run these: [...]" in what was said last: one command after the other, whatever became of the one before."""
-    steps, done = None, 0
+    """"Run these: [...]" in what was said last: one command after the other, whatever became of the one before. "Then
+    these: [...]" beside it comes when Claude says that something in the background has ended. A command after "BG " runs
+    in the background, and "AGENT " has a helper do what comes after it, with "; " between them."""
+    steps, done, then = None, 0, None
     for m in body["messages"]:
         for b in [dict(type="text", text=m["content"])] if isinstance(m["content"], str) else m["content"]:
             if b["type"] == "text" and m["role"] == "user" and "Run these: [" in b["text"]:
                 steps, done = json.JSONDecoder().raw_decode(b["text"].split("Run these: ", 1)[1])[0], 0
+                then = json.JSONDecoder().raw_decode(b["text"].split("Then these: ", 1)[1])[0] if "Then these: [" in b["text"] else then
+            elif b["type"] == "text" and m["role"] == "user" and "<task-notification" in b["text"] and then:
+                steps, done, then = then, 0, None
             done += b["type"] == "tool_use"
     shell = next((n for n in ("Bash", "PowerShell") if n in names), None)
     if steps and shell and done < len(steps):
-        return dict(type="tool_use", id="toolu_these%06d" % next(ids), name=shell, input={"command": steps[done], "description": "A step"})
+        step, name, given = steps[done], shell, {"description": "A step"}
+        if step.startswith("BG "):
+            step, given["run_in_background"] = step[3:], True
+        if step.startswith("AGENT "):
+            name, given["subagent_type"] = "Agent", "general-purpose"
+            given["prompt"] = "Run these: " + json.dumps(step[6:].split("; "))
+        else:
+            given["command"] = step
+        return dict(type="tool_use", id="toolu_these%06d" % next(ids), name=name, input=given)
     return dict(type="text", text="These are done.") if steps and done == len(steps) else None
 
 
