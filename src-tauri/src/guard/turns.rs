@@ -560,8 +560,8 @@ struct State {
     known: Known,
     /// The terminals whose program has called the guard, so it has one.
     heard: HashSet<String>,
-    /// Since when a terminal works on the words of a persona without a sign of its guard.
-    silent: HashMap<String, u64>,
+    /// Since when a terminal works on words of a persona without a sign of its guard, and when those were given.
+    silent: HashMap<String, (u64, u64)>,
     /// Turns of a persona that went on without the guard, by terminal.
     missed: HashMap<String, Missed>,
     /// Why words of a persona were not taken, by terminal.
@@ -835,10 +835,11 @@ impl Guard {
             s.silent.remove(tab);
             return;
         };
-        let since = s.silent.get(tab).copied();
+        // Nobody looks here once the sign has come, so what stands there may be about words before these.
+        let since = s.silent.get(tab).filter(|(_, of)| *of == sent).map(|(t, _)| *t);
         let over = match (works, since) {
             (Some(true), None) => {
-                s.silent.insert(tab.into(), now);
+                s.silent.insert(tab.into(), (now, sent));
                 return;
             }
             (Some(true), Some(t)) if now.saturating_sub(t) >= SIGN => false,
@@ -1117,6 +1118,15 @@ mod tests {
         g.no_sign(TAB, Some(true), 90_000, never);
         assert!(told.lock().unwrap().is_empty() && g.stands(TAB));
         g.not_given(TAB, at, "");
+        // Words were on their way at two looks, long after each other, and the sign came after each. In between nobody looks.
+        for now in [1000, 90_000] {
+            let at = g.gives(TAB, "Go on.").unwrap();
+            g.no_sign(TAB, Some(true), now, never);
+            prompt();
+            assert!(g.waits().is_empty());
+            g.not_given(TAB, at, "");
+        }
+        assert!(told.lock().unwrap().is_empty() && g.stands(TAB));
         // It was not, three ways.
         for (works, stops, says) in [(true, true, "has stopped it"), (true, false, "could not stop it"), (false, true, "is over")] {
             hears(json!({ "starts": true, "session": "s" }));
