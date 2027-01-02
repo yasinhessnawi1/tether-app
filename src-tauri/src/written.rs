@@ -30,24 +30,32 @@ const YOUNG: u64 = 12 * 3600 * 1000;
 const MOST_AWAY: usize = 500;
 
 /// The answers whose question the person has put away. In a file: the sessions rest on while Tether
-/// starts anew, and would ask again.
+/// starts anew, and would ask again. The window and the service of one machine share it.
 #[derive(Clone)]
 pub struct Away(Arc<(PathBuf, Mutex<Vec<String>>)>);
 
 impl Away {
     pub fn open(dir: &Path) -> Away {
         let file = dir.join("ask.away.json");
-        let all = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        Away(Arc::new((file, Mutex::new(all))))
+        Away(Arc::new((file, Mutex::default())))
+    }
+
+    /// What stands in the file goes before what is known here: the other one may have added to it.
+    fn all(&self) -> std::sync::MutexGuard<'_, Vec<String>> {
+        let mut known = self.0.1.lock().unwrap_or_else(|p| p.into_inner());
+        let mut all: Vec<String> = std::fs::read(&self.0.0).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        all.extend(known.iter().filter(|a| !all.contains(a)).cloned().collect::<Vec<_>>());
+        *known = all;
+        known
     }
 
     fn has(&self, answer: &str) -> bool {
-        self.0.1.lock().unwrap_or_else(|p| p.into_inner()).iter().any(|a| a == answer)
+        self.all().iter().any(|a| a == answer)
     }
 
     pub fn add(&self, ask: &Ask) {
         let Some(answer) = ask.input["answer"].as_str() else { return };
-        let mut all = self.0.1.lock().unwrap_or_else(|p| p.into_inner());
+        let mut all = self.all();
         all.push(answer.into());
         let over = all.len().saturating_sub(MOST_AWAY);
         all.drain(..over);
@@ -64,12 +72,16 @@ enum Do {
     Read,
     /// Is the question still the last thing said?
     See,
+    /// The same after a turn that nobody may have seen. One that was answered or put away is over then.
+    Anew,
     Withdraw,
 }
 
 #[derive(Default)]
 struct Tab {
     rests: Option<Instant>,
+    /// What `PtyManager::rested` said at the last look.
+    came: Option<(Option<Instant>, u64)>,
     tries: u8,
     /// The last answer that was read. The same one does not ask twice.
     read: Option<String>,
@@ -78,10 +90,15 @@ struct Tab {
 }
 
 impl Tab {
-    fn step(&mut self, doing: Option<Doing>, at: Instant) -> Do {
+    fn step(&mut self, doing: Option<Doing>, came: Option<(Option<Instant>, u64)>, at: Instant) -> Do {
         if doing != Some(Doing::Rests) {
             (self.rests, self.tries) = (None, 0);
             return if self.ask.is_some() { Do::Withdraw } else { Do::Nothing };
+        }
+        // It may have worked and come to rest again between two looks.
+        if came != self.came {
+            (self.came, self.rests, self.tries) = (came, Some(at), 0);
+            return if self.ask.is_some() { Do::Anew } else { Do::Nothing };
         }
         let since = *self.rests.get_or_insert(at);
         if self.ask.is_some() {
@@ -108,8 +125,18 @@ impl Tab {
     }
 }
 
+/// Their questions come, and the person's words go to them. Once in each Tether.
+pub fn open(ptys: &PtyManager, dir: &Path) {
+    let p = ptys.clone();
+    ptys.asks().on_words(move |ask, text, by| tell(&p, ask, text, by));
+    let away = Away::open(dir);
+    let a = away.clone();
+    ptys.asks().on_away(move |ask| a.add(ask));
+    watch(ptys.clone(), ptys.asks().clone(), away);
+}
+
 /// Looks at the sessions in the terminals of this computer for as long as Tether runs.
-pub fn watch(ptys: PtyManager, asks: Asks, away: Away) {
+fn watch(ptys: PtyManager, asks: Asks, away: Away) {
     let _ = std::thread::Builder::new().name("written".into()).spawn(move || {
         let mut all: HashMap<String, Tab> = HashMap::new();
         loop {
@@ -125,7 +152,7 @@ pub fn watch(ptys: PtyManager, asks: Asks, away: Away) {
             all.retain(|id, tab| there.contains(id) || !tab.ask.is_none_or(|a| asks.withdraw(a)));
             for id in &there {
                 let Some(tab) = all.get_mut(id) else { continue };
-                match tab.step(ptys.doing(id), Instant::now()) {
+                match tab.step(ptys.doing(id), ptys.rested(id), Instant::now()) {
                     Do::Nothing => {}
                     Do::Read => {
                         let Some((session, cwd)) = shelf::by_tab(&ptys, id).and_then(|b| Some((b.session?, b.cwd))) else { continue };
@@ -140,6 +167,12 @@ pub fn watch(ptys: PtyManager, asks: Asks, away: Away) {
                         if open.is_some_and(|a| stands(&ptys, &a) == Some(false)) && tab.ask.is_some_and(|a| asks.withdraw(a)) {
                             // Another conversation runs there now, or something was said to this one.
                             (tab.ask, tab.tries) = (None, 0);
+                        }
+                    }
+                    Do::Anew => {
+                        let open = asks.written_in(id);
+                        if open.is_none_or(|a| stands(&ptys, &a) == Some(false)) && tab.ask.is_some_and(|a| asks.withdraw(a)) {
+                            tab.ask = None;
                         }
                     }
                     Do::Withdraw => {
@@ -193,7 +226,7 @@ mod tests {
 
     /// Seconds, and what the session does; what is to be done then.
     fn run(tab: &mut Tab, from: Instant, steps: &[(u64, Doing)]) -> Vec<(u64, Do)> {
-        steps.iter().map(|(s, d)| (*s, tab.step(Some(*d), from + Duration::from_secs(*s)))).filter(|(_, d)| *d != Do::Nothing).collect()
+        steps.iter().map(|(s, d)| (*s, tab.step(Some(*d), None, from + Duration::from_secs(*s)))).filter(|(_, d)| *d != Do::Nothing).collect()
     }
 
     fn last(id: &str, at_ms: u64, text: &str) -> Option<LastAnswer> {
@@ -209,14 +242,33 @@ mod tests {
         assert_eq!(run(&mut t, from, &[(5, Rests), (6, Rests), (7, Rests), (8, Rests), (9, Rests), (99, Rests)]), [5, 6, 7, 8].map(|s| (s, Do::Read)));
         assert_eq!(run(&mut t, from, &[(100, Works), (101, Rests), (103, Rests)]), [(103, Do::Read)], "after its next work again");
         let mut t = Tab::default();
-        let often = (0..40).filter(|i| t.step(Some(Rests), from + LOOK / 4 * *i) == Do::Read).collect::<Vec<_>>();
+        let often = (0..40).filter(|i| t.step(Some(Rests), None, from + LOOK / 4 * *i) == Do::Read).collect::<Vec<_>>();
         assert_eq!(often, [8, 12, 16, 20], "not sooner when it is looked at more often");
-        assert_eq!(t.step(None, from), Do::Nothing, "it has said nothing about itself");
+        assert_eq!(t.step(None, None, from), Do::Nothing, "it has said nothing about itself");
         for other in [Works, Asks, Failed, Ended] {
             assert_eq!(run(&mut Tab { ask: Some(1), ..Tab::default() }, from, &[(0, Rests), (1, Rests), (2, other)]), [(2, Do::Withdraw)]);
         }
         let mut t = Tab { ask: Some(1), ..Tab::default() };
         assert_eq!(run(&mut t, from, &[(0, Rests), (29, Rests), (30, Rests), (31, Rests), (60, Rests)]), [(30, Do::See), (60, Do::See)]);
+    }
+
+    #[test]
+    fn a_turn_between_two_looks_counts_too() {
+        let from = Instant::now();
+        let after = |s: u64| from + Duration::from_secs(s);
+        let mut t = Tab::default();
+        let look = |t: &mut Tab, came: u64, s: std::ops::Range<u64>| -> Vec<(u64, Do)> {
+            s.map(|s| (s, t.step(Some(Doing::Rests), Some((None, came)), after(s)))).filter(|(_, d)| *d != Do::Nothing).collect()
+        };
+        assert_eq!(look(&mut t, 1, 0..9), [2, 3, 4, 5].map(|s| (s, Do::Read)));
+        assert_eq!(look(&mut t, 2, 10..20), [12, 13, 14, 15].map(|s| (s, Do::Read)), "nobody saw it work");
+        // The question of the turn before is looked at once more, and goes only when it is over.
+        t.ask = Some(1);
+        assert_eq!(look(&mut t, 3, 20..30), [(20, Do::Anew)]);
+        t.ask = None;
+        assert_eq!(look(&mut t, 3, 30..32), [(30, Do::Read), (31, Do::Read)]);
+        assert_eq!(t.step(Some(Doing::Rests), Some((Some(from), 3)), after(32)), Do::Nothing, "its terminal says so too");
+        assert_eq!(t.step(Some(Doing::Rests), Some((Some(from), 3)), after(34)), Do::Read);
     }
 
     #[test]
@@ -241,6 +293,14 @@ mod tests {
         let away = Away::open(&dir);
         assert_eq!(Tab::default().asks(last("d", now - 5, "Shall I?"), now, &away), None);
         assert!(Tab::default().asks(last("e", now - 5, "Shall I?"), now, &away).is_some(), "another answer");
+        // The service beside the window: what the one puts away is put away for the other, and neither loses its own.
+        let put = |a: &Away, id: &str| a.add(&Ask { input: serde_json::json!({ "answer": id }), ..Ask::default() });
+        let beside = Away::open(&dir);
+        put(&away, "e");
+        put(&beside, "f");
+        for a in [&away, &beside, &Away::open(&dir)] {
+            assert!(["d", "e", "f"].iter().all(|id| a.has(id)) && !a.has("g"));
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
