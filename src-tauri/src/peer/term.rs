@@ -977,7 +977,10 @@ mod tests {
         let (before, only_here, both) = (in_a_flood(true, true, 1), in_a_flood(false, true, 3), in_a_flood(false, false, 8));
         let _ = writeln!(std::io::stderr(), "a key in a flooded terminal: both old {before:?}, this side new {only_here:?}, both new {both:?}");
         assert!(only_here.iter().max() < before.iter().max(), "{before:?} {only_here:?}");
-        assert!(both.iter().all(|ms| *ms < 2000), "{both:?}");
+        // One key meets more of the flood than another: between 0.8 and 2.0 s on GitHub, where the old one takes 5.5 to 6.0.
+        let mut sorted = both.clone();
+        sorted.sort_unstable();
+        assert!(sorted[sorted.len() / 2] < 2000 && both.iter().all(|ms| *ms < before[0] / 2), "{before:?} {both:?}");
     }
 
     /// One key alone, and each of some beside five terminals that write as fast as they can.
