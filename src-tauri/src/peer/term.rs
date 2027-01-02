@@ -846,7 +846,7 @@ mod tests {
     }
 
     #[track_caller]
-    fn until(what: impl Fn() -> bool) {
+    fn until(mut what: impl FnMut() -> bool) {
         for _ in 0..1500 {
             if what() {
                 return;
