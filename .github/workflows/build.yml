@@ -47,6 +47,11 @@ on:
         description: Version of Claude Code for the bench
         type: string
         default: ""
+      winwindow:
+        description: Only the checks inside the real window on Windows, one part or all
+        type: choice
+        options: ["", all, ui, look-hands, look-pictures, look-page]
+        default: ""
       before:
         description: With window, a commit to weigh against (weight.txt)
         type: string
@@ -73,7 +78,7 @@ jobs:
       claude: ${{ inputs.claude }}
 
   linux-test:
-    if: ${{ !inputs.live && !inputs.window && !inputs.real && !inputs.bench }}
+    if: ${{ !inputs.live && !inputs.window && !inputs.real && !inputs.bench && !inputs.winwindow }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -172,7 +177,7 @@ jobs:
 
   # One file that runs on any distribution, whatever C library it has.
   linux-server:
-    if: ${{ !inputs.windows && !inputs.live && !inputs.window && !inputs.real && !inputs.bench }}
+    if: ${{ !inputs.windows && !inputs.live && !inputs.window && !inputs.real && !inputs.bench && !inputs.winwindow }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -248,7 +253,7 @@ jobs:
 
   # What the public release gives a new server, with the command from its instructions.
   released:
-    if: ${{ !inputs.windows && !inputs.live && !inputs.window && !inputs.real && !inputs.bench }}
+    if: ${{ !inputs.windows && !inputs.live && !inputs.window && !inputs.real && !inputs.bench && !inputs.winwindow }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -568,6 +573,51 @@ jobs:
             C:/t/*.ansi
           retention-days: 7
 
+  # As mac-window: the window as a person sees it, with a made-up home, a stand-in Claude, and real keys and clicks.
+  windows-window:
+    if: ${{ inputs.winwindow || github.event_name == 'push' }}
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: rustup toolchain install 1.91 --profile minimal; rustup default 1.91
+      - uses: actions/cache/restore@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            src-tauri/target
+          key: windows-window-${{ github.run_id }}
+          restore-keys: |
+            windows-window-
+            windows-live-
+      - run: npm install -g "pnpm@10"; pnpm install --frozen-lockfile; pnpm build
+      - run: |
+          $ErrorActionPreference = "Stop"; $PSNativeCommandUseErrorActionPreference = $true
+          cargo build --locked --bin tether --example stand_in_claude --manifest-path src-tauri/Cargo.toml
+      - uses: actions/cache/save@v5
+        if: ${{ !cancelled() }}
+        with:
+          path: |
+            ~/.cargo/registry
+            src-tauri/target
+          key: windows-window-${{ github.run_id }}
+      - run: ./scripts/window-smoke.ps1 src-tauri/target/debug/tether.exe src-tauri/target/debug/examples/stand_in_claude.exe window $env:RUNS
+        env:
+          RUNS: ${{ inputs.winwindow == 'all' && 'ui look-hands look-pictures look-page' || inputs.winwindow || 'ui look-page' }}
+        timeout-minutes: 40
+      - uses: actions/upload-artifact@v5
+        if: ${{ !cancelled() }}
+        with:
+          name: tether-window-windows
+          path: window
+          retention-days: 7
+
   # The full check and the app, away from the owner's Mac: a release build needs more memory
   # than that has to spare. On request only, because these minutes count ten times.
   mac-app:
@@ -619,9 +669,11 @@ jobs:
       - name: Inside the real window
         if: ${{ inputs.window || github.event_name == 'push' }}
         timeout-minutes: 45
+        env:
+          RUNS: ui look keep tab${{ inputs.window && ' weight' || '' }}
         run: |
           swift scripts/window-screen.swift
-          sh scripts/window-smoke.sh "$(find src-tauri/target/release/bundle -path '*/Tether.app/Contents/MacOS/tether')" window "ui look keep tab${{ inputs.window && ' weight' || '' }}"
+          sh scripts/window-smoke.sh "$(find src-tauri/target/release/bundle -path '*/Tether.app/Contents/MacOS/tether')" window "$RUNS"
       - uses: actions/upload-artifact@v5
         if: ${{ !cancelled() && (inputs.window || github.event_name == 'push') }}
         with:
@@ -683,7 +735,9 @@ jobs:
           echo "TETHER_BEFORE=$RUNNER_TEMP/bin/before" >> "$GITHUB_ENV"
       - run: swift scripts/window-screen.swift
       # Each run in it has a limit of its own, so a slow one does not take the time of the others.
-      - run: sh scripts/window-smoke.sh src-tauri/target/debug/tether window "${{ matrix.runs }}"
+      - run: sh scripts/window-smoke.sh src-tauri/target/debug/tether window "$RUNS"
+        env:
+          RUNS: ${{ matrix.runs }}
         timeout-minutes: 50
       - uses: actions/upload-artifact@v5
         if: ${{ !cancelled() }}

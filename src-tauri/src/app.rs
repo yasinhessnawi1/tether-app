@@ -174,6 +174,8 @@ fn show_questions(app: &AppHandle) {
     if let Ok(exe) = std::env::current_exe() {
         persona::commands::set_up(app, exe.to_string_lossy().into_owned());
     }
+    // Everywhere: on Windows a terminal says nothing of its session, only Claude's own file does.
+    standing::watch(ptys.inner().clone());
     let Some(bot) = bot else { return desk.watch() };
     let h = app.clone();
     bot.on_change(move || drop(h.emit_to(MAIN_WINDOW, "tether://telegram", ())));
@@ -187,7 +189,6 @@ fn show_questions(app: &AppHandle) {
     let away = written::Away::open(&machines::config_dir());
     let a = away.clone();
     asks.on_away(move |ask| a.add(ask));
-    standing::watch(ptys.inner().clone());
     written::watch(ptys.inner().clone(), asks.clone(), away);
     // Not before the shelf is there: what it sent earlier would count as gone.
     bot.start();
@@ -497,6 +498,55 @@ fn commands(app: &AppHandle, menu: &Submenu<tauri::Wry>, lines: &[Line]) -> taur
         }
     }
     Ok(())
+}
+
+/// A line of the menu was chosen, or its key was pressed in a web page.
+fn chosen(app: &AppHandle, id: &str) {
+    match id {
+        MENU_UPDATE => drop(app.emit(EVENT_UPDATE_CHECK, ())),
+        MENU_QUIT => request_quit(app),
+        id => {
+            if let Some(command) = id.strip_prefix(MENU_COMMAND) {
+                let _ = app.emit(EVENT_COMMAND, command);
+            }
+        }
+    }
+}
+
+/// The line of the menu that Ctrl and this key of Windows mean, if it is one of Tether's. All others are the page's.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn line_of_key(key: u32, place: u32, shift: bool) -> Option<String> {
+    // The key below Escape, whatever it types.
+    if place == 0x29 {
+        return Some(format!("{MENU_COMMAND}panel"));
+    }
+    let name: String = match key {
+        0x09 => "Tab".into(),
+        0xBC => ",".into(),
+        0xBB | 0x6B => "+".into(),
+        0xBD | 0x6D => "-".into(),
+        0x60 => "0".into(),
+        0x30..=0x39 | 0x41..=0x5A => char::from(key as u8).to_string(),
+        _ => return None,
+    };
+    let written = format!("Ctrl+{}{name}", if shift { "Shift+" } else { "" });
+    if written == "Ctrl+Shift+Q" {
+        return Some(MENU_QUIT.into());
+    }
+    [FILE_MENU, SETTINGS_LINE, EDIT_MENU, VIEW_MENU, GO_MENU, DEVICES_MENU, WINDOW_MENU].into_iter().flatten().find_map(|line| match line {
+        Do(id, _, _, other) if *other == written => Some(format!("{MENU_COMMAND}{id}")),
+        _ => None,
+    })
+}
+
+/// Ctrl and a key, pressed while a web page has the keyboard. `false`: it is the page's own.
+#[cfg(windows)]
+pub fn key_in_page(app: &AppHandle, key: u32, place: u32, shift: bool, again: bool) -> bool {
+    let Some(id) = line_of_key(key, place, shift) else { return false };
+    if !again {
+        chosen(app, &id);
+    }
+    true
 }
 
 fn submenu(app: &AppHandle, title: &str, lines: &[Line]) -> tauri::Result<Submenu<tauri::Wry>> {
@@ -1073,7 +1123,7 @@ pub fn run() {
             eprintln!("keeper: {n} terminals are back");
         }
     }
-    if !smoke_mode() && !cfg!(target_os = "macos") {
+    if (!smoke_mode() || smoke_look()) && !cfg!(target_os = "macos") {
         // No room of its own there yet, but its sessions can be in the one of a Mac.
         let place = if peer::online().is_ok() { lent::PLACE } else { lent::ALONE };
         let open = std::env::current_exe().and_then(|exe| lent::open(&ptys, &machines::config_dir(), place, &exe.to_string_lossy()));
@@ -1128,15 +1178,7 @@ pub fn run() {
         .manage(peer::commands::Pending::default())
         .manage(peer::commands::Shown::default())
         .menu(build_menu)
-        .on_menu_event(|app, event| match event.id().as_ref() {
-            MENU_UPDATE => drop(app.emit(EVENT_UPDATE_CHECK, ())),
-            MENU_QUIT => request_quit(app),
-            id => {
-                if let Some(command) = id.strip_prefix(MENU_COMMAND) {
-                    let _ = app.emit(EVENT_COMMAND, command);
-                }
-            }
-        })
+        .on_menu_event(|app, event| chosen(app, event.id().as_ref()))
         .on_window_event(|window, event| {
             if window.label() != MAIN_WINDOW {
                 return;
@@ -1481,6 +1523,19 @@ mod tests {
         assert!(handler.len() > 20, "the handler list was not found: {handler:?}");
         assert_eq!(handler, declared, "generate_handler! (left) and build.rs (right) differ");
         assert_eq!(handler, granted, "generate_handler! (left) and capabilities/ (right) differ");
+    }
+
+    #[test]
+    fn a_web_page_gives_up_only_the_keys_of_the_menu() {
+        let line = |key, shift| line_of_key(key, 0, shift).unwrap_or_default().replace(MENU_COMMAND, "");
+        let (w, tab, comma, plus, minus, zero) = (0x57, 0x09, 0xBC, 0xBB, 0xBD, 0x30);
+        assert_eq!([line(w, true), line(comma, true), line(0x31, true), line(tab, true), line(tab, false)], ["close", "settings", "tab-1", "tab-previous", "tab-next"]);
+        assert_eq!([plus, 0x6B, minus, 0x6D, zero, 0x60].map(|k| line(k, false)), ["text-larger", "text-larger", "text-smaller", "text-smaller", "text-usual", "text-usual"]);
+        assert_eq!((line(0x51, true), line_of_key(0xC0, 0x29, false)), (MENU_QUIT.into(), Some(format!("{MENU_COMMAND}panel"))));
+        // Copy, paste, paste as text, undo, redo, close, and Ctrl alone.
+        for (key, shift) in [(0x43, false), (0x56, false), (0x56, true), (0x5A, false), (0x5A, true), (w, false), (minus, true), (0x11, false)] {
+            assert_eq!(line(key, shift), "", "{key:x}");
+        }
     }
 
     #[test]

@@ -803,7 +803,8 @@ export const api = {
   remoteViewShow: (account: string, tab: string, url: string, rect: ViewRect) => invoke<string>("remote_view_show", { account, tab, url, rect }),
   remoteViewPlace: (account: string, tab: string, rect: ViewRect) => invoke<void>("remote_view_place", { account, tab, rect }),
   /** Hides them all; they stay loaded. */
-  remoteViewHide: () => invoke<void>("remote_view_hide"),
+  /** `had`: this page has the keyboard already, see remote_view.rs. */
+  remoteViewHide: (had: boolean) => invoke<void>("remote_view_hide", { had }),
   remoteViewClose: (account: string, tab: string) => invoke<void>("remote_view_close", { account, tab }),
   /** The view's current URL, or null when the tab has no view yet. */
   remoteViewUrl: (account: string, tab: string) => invoke<string | null>("remote_view_url", { account, tab }),
