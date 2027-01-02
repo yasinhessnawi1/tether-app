@@ -12,6 +12,9 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use tether_lib::guard::{passed, By, Mark, Right};
 use tether_lib::pty::{Doing, PtyManager};
+use tether_lib::talk::back::Act;
+use tether_lib::talk::send::{Do, Outcome};
+use tether_lib::talk::{beside, Views};
 use tether_lib::types::PtySpec;
 
 mod stage;
@@ -465,6 +468,72 @@ fn in_a_terminal(st: &stage::Stage, repo: &Repo, files: &Path) {
         assert!(!goes(&auto, &|| types(&auto, &says(n + 2)), n + 2), "the person after {command}");
     }
     ptys.kill(&auto).unwrap();
+
+    // From the page of a session: what the person sends there is theirs. A question beside the talk, going back and a
+    // restart begin no turn, so whoever had the last word before has it after them.
+    let page = open("auto");
+    ready(&page);
+    let views = Views::default();
+    views.open(&ptys, &page).unwrap();
+    let sends = |words: &str| {
+        let out = views.press(&ptys, &page, Do::Say { text: words, empty: false, later: false });
+        if out != Ok(Outcome::Sent) {
+            println!("GUARD the page has not sent it: {out:?}");
+        }
+        out == Ok(Outcome::Sent)
+    };
+    let asks = |id: &str| {
+        rests(&page);
+        beside::ask(ptys.doors(), &page, id, "What did you do?").unwrap();
+        let t = Instant::now();
+        let said = loop {
+            match beside::answer(ptys.doors(), &page, id) {
+                Value::Null if t.elapsed() < Duration::from_secs(60) => {}
+                said => break said,
+            }
+        };
+        assert!(said["text"].is_string(), "{said}");
+    };
+    // To before the message with these words.
+    let back = |words: &str| {
+        rests(&page);
+        let rows = Views::default().open(&ptys, &page).unwrap().rows;
+        let to = rows.iter().rev().find(|r| r.text.contains(words)).unwrap_or_else(|| panic!("{words}: {rows:#?}")).id.clone();
+        until(&page, "the talk to go back", &|| {
+            let out = views.back_for(&ptys, "", &page, &Act::Go { to: to.clone(), mark: None, talk: true });
+            println!("GUARD back to before {words}: {out:?}");
+            out.is_ok_and(|v| v["talk"] == true)
+        });
+    };
+    let restarts = || {
+        rests(&page);
+        until(&page, "the restart", &|| views.restart(&ptys, &page).inspect_err(|why| println!("GUARD not restarted: {why}")).is_ok());
+        ready(&page);
+    };
+    right(&[]);
+    let comment = |n: u32| format!("Comments on the changes:\n\nsrc/bed.rs:3\n> let a = `one`;\nWhy \"one\"?\n\nsrc/bed.rs:9 (a line that is gone, by its old number)\n> }}\n{}", says(n));
+    assert!(!goes(&page, &|| sends(&comment(100)), 100), "comments on changes, sent from the page");
+    assert!(goes(&page, &|| gives(&page, &says(101)), 101));
+    no_right();
+    asks("one");
+    stops(&page, &|| ptys.nudge(&page, &says(102)), 102);
+    println!("GUARD a question beside the talk ends no mark of a persona");
+    restarts();
+    stops(&page, &|| ptys.nudge(&page, &says(103)), 103);
+    println!("GUARD a restart ends none either");
+    assert!(!goes(&page, &|| sends(&says(104)), 104), "the person, after a restart");
+    asks("two");
+    assert!(!goes(&page, &|| ptys.nudge(&page, &says(105)), 105), "a question beside the talk is no word of a persona");
+    restarts();
+    assert!(!goes(&page, &|| ptys.nudge(&page, &says(106)), 106), "the person had the last word before the restart");
+    back("part 106.");
+    assert!(!goes(&page, &|| ptys.nudge(&page, &says(107)), 107), "and before going back");
+    stops(&page, &|| gives(&page, &says(108)), 108);
+    back("part 108.");
+    stops(&page, &|| ptys.nudge(&page, &says(109)), 109);
+    println!("GUARD the words of a persona are taken back with the talk, and the mark stays until the person writes");
+    assert!(!goes(&page, &|| sends(&says(110)), 110), "the person, after going back");
+    ptys.kill(&page).unwrap();
 
     // A copy of one: its first turn has the name of all those before it.
     let fork = |n: u32| {

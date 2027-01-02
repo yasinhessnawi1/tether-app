@@ -3925,6 +3925,13 @@ mod tests {
             [stands, b"\x18", b"\r"].iter().filter(|k| !k.is_empty()).for_each(|k| r.mgr.typed(&r.id, k));
             assert_eq!(r.is_the_persons("x"), theirs);
         }
+        // Claude's own dictation: the page holds its key and sends nothing. What stays in Claude's box is the person's once
+        // they press Enter there, and what Claude would send by itself is nobody's.
+        now(State::Idle);
+        r.mgr.turn(&r.id).unwrap().unwrap().touch(true);
+        assert!(!r.is_the_persons("what was spoken"));
+        r.mgr.typed(&r.id, b"\r");
+        assert!(r.is_the_persons("what was spoken") && !r.is_the_persons("a timer"));
         // The notch and speech, a message written elsewhere, and Telegram. News of Tether is nobody's.
         let ways: [(&str, &dyn Fn() -> bool); 4] = [
             ("say", &|| r.mgr.say(&r.id, "Merge it") == Ok(true)),

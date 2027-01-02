@@ -678,6 +678,36 @@ mod tests {
         }
     }
 
+    /// The form of a tool server is filled in while a turn runs. That turn stays whose it was.
+    #[test]
+    fn a_form_that_the_person_fills_in_makes_no_turn_theirs() {
+        use crate::ask::Answer;
+        let s = Set::new("guard-form", true);
+        s._asks.page("", TAB, true);
+        let fills = || {
+            let hook = json!({ "hook_event_name": crate::form::EVENT, "session_id": "s", "cwd": s.at, "mcp_server_name": "garden", "message": "Which bed?", "mode": "form", "requested_schema": { "type": "object", "properties": { "bed": { "type": "string" } }, "required": ["bed"] } }).to_string();
+            std::thread::scope(|t| {
+                let said = t.spawn(|| crate::ask::put(&s.door, Some(TAB.into()), &hook));
+                let end = Instant::now() + Duration::from_secs(10);
+                while s._asks.list().is_empty() {
+                    assert!(Instant::now() < end, "no form came");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                s._asks.answer(s._asks.list()[0].id, &Answer::Form { content: json!({ "bed": "north" }) }).unwrap();
+                assert!(said.join().unwrap().unwrap().contains("accept"));
+            });
+        };
+        s.persona("one");
+        fills();
+        assert!(!s.runs("one", PUSH), "a turn of a persona");
+        s.prompt("two", "<task-notification>");
+        fills();
+        assert!(!s.runs("two", PUSH), "one that began by itself");
+        s.owner("three");
+        fills();
+        assert!(s.runs("three", PUSH), "the person's own");
+    }
+
     /// A person's turn has ended the mark, and then one began by itself. No right is given, so only what counts as a
     /// persona's is held.
     fn runs_by_itself(name: &str) -> Set {
