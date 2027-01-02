@@ -529,7 +529,8 @@ fn in_a_terminal(st: &stage::Stage, repo: &Repo, files: &Path) {
     back("part 106.");
     assert!(!goes(&page, &|| ptys.nudge(&page, &says(107)), 107), "and before going back");
     stops(&page, &|| gives(&page, &says(108)), 108);
-    back("part 108.");
+    // Claude goes back only to what was typed, and not to words that came from a mod. So to the message before them.
+    back("part 107.");
     stops(&page, &|| ptys.nudge(&page, &says(109)), 109);
     println!("GUARD the words of a persona are taken back with the talk, and the mark stays until the person writes");
     assert!(!goes(&page, &|| sends(&says(110)), 110), "the person, after going back");
