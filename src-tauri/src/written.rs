@@ -72,14 +72,16 @@ enum Do {
     Read,
     /// Is the question still the last thing said?
     See,
+    /// The same after a turn that nobody may have seen. One that was answered or put away is over then.
+    Anew,
     Withdraw,
 }
 
 #[derive(Default)]
 struct Tab {
     rests: Option<Instant>,
-    /// When its terminal came to rest, as that says.
-    came: Option<Instant>,
+    /// What `PtyManager::rested` said at the last look.
+    came: Option<(Option<Instant>, u64)>,
     tries: u8,
     /// The last answer that was read. The same one does not ask twice.
     read: Option<String>,
@@ -88,17 +90,15 @@ struct Tab {
 }
 
 impl Tab {
-    fn step(&mut self, doing: Option<Doing>, came: Option<Instant>, at: Instant) -> Do {
-        // It may have worked and come to rest again between two looks.
-        if doing != Some(Doing::Rests) || came != self.came {
+    fn step(&mut self, doing: Option<Doing>, came: Option<(Option<Instant>, u64)>, at: Instant) -> Do {
+        if doing != Some(Doing::Rests) {
             (self.rests, self.tries) = (None, 0);
-            if self.ask.is_some() {
-                return Do::Withdraw;
-            }
-            self.came = came;
-            if doing != Some(Doing::Rests) {
-                return Do::Nothing;
-            }
+            return if self.ask.is_some() { Do::Withdraw } else { Do::Nothing };
+        }
+        // It may have worked and come to rest again between two looks.
+        if came != self.came {
+            (self.came, self.rests, self.tries) = (came, Some(at), 0);
+            return if self.ask.is_some() { Do::Anew } else { Do::Nothing };
         }
         let since = *self.rests.get_or_insert(at);
         if self.ask.is_some() {
@@ -167,6 +167,12 @@ fn watch(ptys: PtyManager, asks: Asks, away: Away) {
                         if open.is_some_and(|a| stands(&ptys, &a) == Some(false)) && tab.ask.is_some_and(|a| asks.withdraw(a)) {
                             // Another conversation runs there now, or something was said to this one.
                             (tab.ask, tab.tries) = (None, 0);
+                        }
+                    }
+                    Do::Anew => {
+                        let open = asks.written_in(id);
+                        if open.is_none_or(|a| stands(&ptys, &a) == Some(false)) && tab.ask.is_some_and(|a| asks.withdraw(a)) {
+                            tab.ask = None;
                         }
                     }
                     Do::Withdraw => {
@@ -251,15 +257,17 @@ mod tests {
         let after = |s: u64| from + Duration::from_secs(s);
         let mut t = Tab::default();
         let look = |t: &mut Tab, came: u64, s: std::ops::Range<u64>| -> Vec<(u64, Do)> {
-            s.map(|s| (s, t.step(Some(Doing::Rests), Some(after(came)), after(s)))).filter(|(_, d)| *d != Do::Nothing).collect()
+            s.map(|s| (s, t.step(Some(Doing::Rests), Some((None, came)), after(s)))).filter(|(_, d)| *d != Do::Nothing).collect()
         };
-        assert_eq!(look(&mut t, 0, 0..9), [2, 3, 4, 5].map(|s| (s, Do::Read)));
-        assert_eq!(look(&mut t, 9, 10..20), [12, 13, 14, 15].map(|s| (s, Do::Read)), "nobody saw it work");
-        // The question of the turn before goes, also when an answer to it is on its way at the first look.
+        assert_eq!(look(&mut t, 1, 0..9), [2, 3, 4, 5].map(|s| (s, Do::Read)));
+        assert_eq!(look(&mut t, 2, 10..20), [12, 13, 14, 15].map(|s| (s, Do::Read)), "nobody saw it work");
+        // The question of the turn before is looked at once more, and goes only when it is over.
         t.ask = Some(1);
-        assert_eq!(look(&mut t, 20, 20..22), [20, 21].map(|s| (s, Do::Withdraw)));
+        assert_eq!(look(&mut t, 3, 20..30), [(20, Do::Anew)]);
         t.ask = None;
-        assert_eq!(look(&mut t, 20, 22..25), [(24, Do::Read)]);
+        assert_eq!(look(&mut t, 3, 30..32), [(30, Do::Read), (31, Do::Read)]);
+        assert_eq!(t.step(Some(Doing::Rests), Some((Some(from), 3)), after(32)), Do::Nothing, "its terminal says so too");
+        assert_eq!(t.step(Some(Doing::Rests), Some((Some(from), 3)), after(34)), Do::Read);
     }
 
     #[test]

@@ -277,6 +277,8 @@ struct Line {
     since: Option<Instant>,
     /// When it came to rest last. It stays while it works again.
     rested: Option<Instant>,
+    /// The last sign of a turn in Claude's own files. ms since 1970; 0: none yet.
+    wrote: u64,
     /// With what the person sends a message here, and when that was read.
     sends: Option<(Instant, Vec<(Vec<u8>, bool)>)>,
     /// The first keys of one that is several after each other, and whether something stood at the prompt before.
@@ -2265,6 +2267,7 @@ impl PtyManager {
             let now = crate::shelf::now();
             l.becomes(crate::standing::stand(&seen.says, now));
             l.gate = crate::standing::beside(&seen.says, now);
+            l.wrote = crate::standing::wrote(&seen.says);
             let status = seen.says.status.as_deref();
             let now = (pid, crate::talk::state_of(l.turn(), status), status == Some("shell") || l.stand.beside == Some(true));
             // Under the lock, so that two looks cannot tell it in the wrong order.
@@ -2364,11 +2367,12 @@ impl PtyManager {
         l.turn()
     }
 
-    /// When its session came to rest last. It stays while it works again.
-    pub(crate) fn rested(&self, id: &str) -> Option<Instant> {
+    /// What changes with every turn of its session, also with one that nobody saw: when it came to rest last, and
+    /// what Claude's own files say, for on Windows the terminal says nothing. They may change without a turn too.
+    pub(crate) fn rested(&self, id: &str) -> Option<(Option<Instant>, u64)> {
         let line = lock(&self.inner.entries).get(id).map(|e| Arc::clone(&e.line))?;
         let l = lock(&line);
-        l.rested
+        Some((l.rested, l.wrote))
     }
 
     /// The code it ended with. None: it runs, or a signal ended it.

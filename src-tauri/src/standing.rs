@@ -148,10 +148,15 @@ pub enum Beside {
     Unknown,
 }
 
+/// The newest word of Claude's own files.
+pub fn wrote(s: &Says) -> u64 {
+    [s.end.over, s.end.quiet, s.end.said, Some(s.status_at)].into_iter().flatten().max().unwrap_or(0)
+}
+
 /// The disk was full when something last happened there: nothing of that was written, so what stands in the
 /// files proves no rest. It is not known then, and a terminal that says it works is believed.
 fn blind(s: &Says) -> bool {
-    let wrote = [s.end.over, s.end.quiet, s.end.said, Some(s.status_at)].into_iter().flatten().max().unwrap_or(0);
+    let wrote = wrote(s);
     s.full.is_some_and(|(from, to)| match s.own {
         // Only the files could tell, and they have said nothing since.
         None => to >= wrote,
