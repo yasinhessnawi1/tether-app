@@ -51,7 +51,9 @@
 import { emit } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api } from "./api";
+import { framesAndTheApp } from "./smoke-frame";
 import type { AppCtx } from "./ctx";
+import { IS_MAC, IS_WINDOWS } from "./platform";
 import { folderUrl } from "./viewer/pure";
 import { claudeScreenVerdict, editorVerdict, gist, lookPart, pageVerdict, parseModes, previewVerdict, type OwnPageReport, type PreviewReport } from "./smoke-rules";
 
@@ -102,6 +104,17 @@ export async function until(what: () => boolean, ms: number): Promise<boolean> {
 
 /** A check that cannot run here. Not a failure, and not a pass. */
 export class Skip extends Error {}
+
+/** A line for the shell of this system that prints a text, also with Escape (\x1b) and the bell (\x07) in it. */
+const prints = (text: string): string =>
+  IS_WINDOWS
+    ? '[Console]::Write("' + text.replace(/[`$"]/g, "`$&").replace(/\n/g, "`n").replace(/\x1b/g, "$([char]27)").replace(/\x07/g, "$([char]7)") + '")'
+    : "printf '" + text.replace(/\x1b/g, "\\033").replace(/\x07/g, "\\007").replace(/\n/g, "\\n") + "'";
+const counts = (to: number): string => (IS_WINDOWS ? '[Console]::WriteLine((1..' + to + ' -join "`n"))' : "seq 1 " + to);
+/** The key that throws away what stands in the line. */
+const NO_LINE = IS_WINDOWS ? "\x1b" : "\x15";
+/** Cmd, and Ctrl elsewhere. */
+const main = (on = true) => (IS_MAC ? { metaKey: on } : { ctrlKey: on });
 
 /** The body of the editor tab that is showing. */
 function activeEditorBody(): HTMLElement | null {
@@ -224,11 +237,17 @@ export async function runSmoke(mode: string, hd: SmokeHandles): Promise<void> {
         }
       });
       ack();
+      // Windows asks the terminal first where the cursor is and what it is, and waits; PowerShell takes some seconds to its prompt.
+      if (IS_WINDOWS) {
+        if (await until(() => out.includes("\x1b[6n"), 5000)) await api.ptyWrite(id, "\x1b[1;1R");
+        if (await until(() => out.includes("\x1b[c"), 1500)) await api.ptyWrite(id, "\x1b[?1;2c");
+        await until(() => /PS .*> /.test(out), 15000);
+      }
       await sleep(800);
-      await api.ptyWrite(id, "echo tether-$((6*7))-ok\n");
+      await api.ptyWrite(id, "echo tether-$((6*7))-ok\r");
       const seen = await until(() => out.includes("tether-42-ok"), 10000);
       await api.ptyKill(id).catch(() => {});
-      if (!seen) throw new Error("the echo never came back");
+      if (!seen) throw new Error("the echo never came back, only " + JSON.stringify(out.slice(-300)));
     });
 
     await check("fs", async () => String((await api.fsList("local", home)).length));
@@ -339,23 +358,61 @@ export async function runSmoke(mode: string, hd: SmokeHandles): Promise<void> {
         // last line only arrives when the terminal's acknowledgements reach the backend.
         if (!hd.shell || hd.shell.count() !== 1) throw new Skip("no shell tab");
         const t0 = Date.now();
-        hd.shell.sendText("seq 1 250000; echo flood-$((40+2))-done\r");
+        hd.shell.sendText(counts(250000) + "; echo flood-$((40+2))-done\r");
         if (!(await until(() => hd.shell!.screenText().includes("flood-42-done"), 30000))) {
           throw new Error("the output stalled; screen: " + gist(hd.shell.screenText()));
         }
         return "1.6 MB in " + (Date.now() - t0) + " ms";
       });
 
-      await check("terminal answers", async () => {
-        // A program asks who the terminal is and whether it takes status reports.
+      /** The stand-in for claude in the shell, for Windows: it shows all that it is given, as cat -v does, and says what it is told to. */
+      const rawProgram = async (use: (says: (text: string) => void) => Promise<void>): Promise<void> => {
+        const shell = hd.shell!;
+        // What an earlier one has said must be gone: text sent before the program runs goes to PowerShell.
+        shell.sendText("clear\r");
+        if (!(await until(() => !shell.screenText().includes("FAKE CLAUDE"), 5000))) throw new Error("the screen was not cleared: " + gist(shell.screenText()));
+        shell.sendText("& " + shq((await env("TETHER_CLAUDE_BIN")) ?? "") + "\r");
+        if (!(await until(() => shell.screenText().includes("FAKE CLAUDE ready"), 10000))) throw new Error("the stand-in did not start; screen: " + gist(shell.screenText()));
+        try {
+          // An answer that came before stands in its line, and Enter ends that.
+          await use((text) => shell.sendText("\r/prints " + text + "\r"));
+        } finally {
+          shell.sendText("\r/exit\r");
+          await sleep(500);
+        }
+      };
+
+      await check("a program stops", async () => {
         if (!hd.shell || hd.shell.count() !== 1) throw new Skip("no shell tab");
-        const ask = (q: string, tag: string) =>
-          hd.shell!.sendText(
-            "clear; s=$(stty -g); stty raw -echo min 0 time 10; printf '" + q + "'; r=$(dd bs=64 count=1 2>/dev/null); stty $s; echo \"" + tag + ":$(printf %s \"$r\" | tr -d '\\033\\\\')\"\r",
-          );
-        ask("\\033[>0q", "name");
+        hd.shell.sendText("clear; " + (IS_WINDOWS ? "ping -n 60 127.0.0.1" : "echo from; sleep 60") + "\r");
+        if (!(await until(() => /from/i.test(hd.shell!.screenText().replace(/.*sleep 60.*/, "")), 5000))) throw new Error("it did not start; screen: " + gist(hd.shell.screenText()));
+        hd.shell.sendText("\x03");
+        await sleep(500);
+        hd.shell.sendText("echo stopped-$((40+2))-ok\r");
+        if (!(await until(() => hd.shell!.screenText().includes("stopped-42-ok"), 5000))) throw new Error("Ctrl+C did not stop it; screen: " + gist(hd.shell.screenText(), 12));
+      });
+
+      const asks = (q: string, tag: string) =>
+        hd.shell!.sendText("clear; s=$(stty -g); stty raw -echo min 0 time 10; " + prints(q) + "; r=$(dd bs=64 count=1 2>/dev/null); stty $s; echo \"" + tag + ":$(printf %s \"$r\" | tr -d '\\033\\\\')\"\r");
+      await check("terminal answers", async () => {
+        // A program asks who the terminal is.
+        if (!hd.shell || hd.shell.count() !== 1) throw new Skip("no shell tab");
+        if (IS_WINDOWS) {
+          // PowerShell does not get such an answer from Windows, a program with a raw terminal does.
+          await rawProgram(async (says) => {
+            says("\\e[>0q");
+            if (!(await until(() => hd.shell!.screenText().includes("P>|xterm.js("), 5000))) throw new Error("no name; screen: " + gist(hd.shell!.screenText(), 12));
+          });
+          return;
+        }
+        asks("\x1b[>0q", "name");
         if (!(await until(() => hd.shell!.screenText().includes("name:P>|xterm.js("), 5000))) throw new Error("no name; screen: " + gist(hd.shell.screenText()));
-        ask("\\033]7501;?\\007", "status");
+      });
+
+      await check("terminal takes status", async () => {
+        if (!hd.shell || hd.shell.count() !== 1) throw new Skip("no shell tab");
+        if (IS_WINDOWS) throw new Skip("the console of Windows keeps this answer from the program");
+        asks("\x1b]7501;?\x07", "status");
         if (!(await until(() => hd.shell!.screenText().includes("status:]7501;?"), 5000))) throw new Error("no status answer; screen: " + gist(hd.shell.screenText()));
       });
 
@@ -363,13 +420,13 @@ export async function runSmoke(mode: string, hd: SmokeHandles): Promise<void> {
         if (!hd.shell || hd.shell.count() !== 1) throw new Skip("no shell tab");
         const tab = () => document.querySelector<HTMLElement>(".lay-shell .term-tab")!;
         const report = async (state: string, cls: string) => {
-          hd.shell!.sendText("printf '\\033]7501;state=" + state + ":app=x\\007'\r");
+          hd.shell!.sendText(prints("\x1b]7501;state=" + state + ":app=x\x07") + "\r");
           if (!(await until(() => tab().classList.contains(cls), 3000))) throw new Error(state + " set no mark: " + tab().className);
         };
         await report("working", "term-tab-busy");
         await report("blocked:msg=" + btoa("approve it"), "term-tab-waits");
         if (!tab().title.endsWith("Asks: approve it")) throw new Error("tooltip: " + JSON.stringify(tab().title));
-        hd.shell.sendText("printf '\\033]7501;state=clear\\007'\r");
+        hd.shell.sendText(prints("\x1b]7501;state=clear\x07") + "\r");
         if (!(await until(() => !/term-tab-(busy|waits|done)/.test(tab().className), 3000))) throw new Error("the mark stayed: " + tab().className);
       });
 
@@ -378,39 +435,44 @@ export async function runSmoke(mode: string, hd: SmokeHandles): Promise<void> {
         if (!hd.shell || hd.shell.count() !== 1 || !hd.editor) throw new Skip("no shell tab or editor");
         const row = Array.from(document.querySelectorAll<HTMLElement>(".ft-row")).find((r) => /\.(md|txt|json|toml|sh)$/.test(r.dataset.path ?? ""));
         const path = row?.dataset.path;
-        if (!path || /[^\w/.-]/.test(path)) throw new Skip("no plain text file in the tree");
-        hd.shell.sendText("clear; printf '\\033[?1000h\\033[?1006h" + path + "\\n'; cat -v\r");
-        const rows = () => Array.from(document.querySelectorAll<HTMLElement>(".lay-shell .xterm-rows > div"));
-        const line = () => rows().find((r) => (r.textContent ?? "").startsWith(path.slice(0, 40)));
-        if (!(await until(() => !!line(), 5000))) throw new Error("the path was not printed; screen: " + gist(hd.shell.screenText()));
-        await sleep(300);
-        const at = line()!.getBoundingClientRect();
-        const target = document.querySelector<HTMLElement>(".lay-shell .xterm-screen")!;
-        const fire = (type: string, metaKey: boolean) =>
-          target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, buttons: type === "mousedown" ? 1 : 0, clientX: at.left + 60, clientY: at.top + at.height / 2, metaKey }));
-        const clicks = () => (hd.shell!.screenText().match(/\^\[\[<0;/g) ?? []).length;
-        try {
-          const before = hd.editor.count();
+        if (!path || /[^\w/.-]/.test(path.replace(/^[A-Z]:/, ""))) throw new Skip("no plain text file in the tree");
+        const mouse = async (look: () => Promise<void>) => {
+          if (IS_WINDOWS) return rawProgram(async (says) => (says("\\e[?1000h\\e[?1006h" + path), await look().finally(() => says("\\e[?1000l\\e[?1006l"))));
+          hd.shell!.sendText("clear; " + prints("\x1b[?1000h\x1b[?1006h" + path + "\n") + "; cat -v\r");
+          await look().finally(async () => {
+            hd.shell!.sendText("\x03");
+            await sleep(200);
+            hd.shell!.sendText(prints("\x1b[?1000l\x1b[?1006l") + "; clear\r");
+          });
+        };
+        const editor = hd.editor;
+        await mouse(async () => {
+          const rows = () => Array.from(document.querySelectorAll<HTMLElement>(".lay-shell .xterm-rows > div"));
+          const line = () => rows().find((r) => (r.textContent ?? "").startsWith(path.slice(0, 40)));
+          if (!(await until(() => !!line(), 5000))) throw new Error("the path was not printed; screen: " + gist(hd.shell!.screenText(), 14));
+          await sleep(300);
+          const at = line()!.getBoundingClientRect();
+          const target = document.querySelector<HTMLElement>(".lay-shell .xterm-screen")!;
+          const fire = (type: string, held: boolean) =>
+            target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, buttons: type === "mousedown" ? 1 : 0, clientX: at.left + 60, clientY: at.top + at.height / 2, ...main(held) }));
+          const clicks = () => (hd.shell!.screenText().match(/\^\[\[<0;/g) ?? []).length;
+          const before = editor.count();
           fire("mousemove", false);
           await sleep(300);
           fire("mousedown", false);
           fire("mouseup", false);
-          if (!(await until(() => clicks() > 0, 3000))) throw new Error("the program got no plain click; screen: " + gist(hd.shell.screenText()));
+          if (!(await until(() => clicks() > 0, 3000))) throw new Error("the program got no plain click; screen: " + gist(hd.shell!.screenText()));
           await sleep(300);
-          if (hd.editor.count() !== before) throw new Error("a plain click opened the file");
+          if (editor.count() !== before) throw new Error("a plain click opened the file");
           const n = clicks();
           fire("mousemove", true);
           await sleep(200);
           fire("mousedown", true);
           fire("mouseup", true);
-          if (!(await until(() => hd.editor!.count() === before + 1, 5000))) throw new Error("Cmd+click did not open " + path);
+          if (!(await until(() => editor.count() === before + 1, 5000))) throw new Error("Cmd+click did not open " + path);
           await sleep(300);
           if (clicks() !== n) throw new Error("the program heard the Cmd+click");
-        } finally {
-          hd.shell.sendText("\x03");
-          await sleep(200);
-          hd.shell.sendText("printf '\\033[?1000l\\033[?1006l'; clear\r");
-        }
+        });
         return path;
       });
 
@@ -418,14 +480,14 @@ export async function runSmoke(mode: string, hd: SmokeHandles): Promise<void> {
         // Only with stand-ins: this writes the clipboard.
         if (!mark) throw new Skip("it would change your clipboard");
         if (!hd.shell || hd.shell.count() !== 1) throw new Skip("no shell tab");
-        hd.shell.sendText("clear; printf '\\033]52;c;" + btoa("copied-by-osc52") + "\\007'; sleep 1; echo \"clip:$(cat ~/.fake-clipboard)\"\r");
+        hd.shell.sendText("clear; " + prints("\x1b]52;c;" + btoa("copied-by-osc52") + "\x07") + "; sleep 1; echo \"clip:$(" + (IS_WINDOWS ? "Get-Clipboard" : "cat ~/.fake-clipboard") + ")\"\r");
         if (!(await until(() => hd.shell!.screenText().includes("clip:copied-by-osc52"), 5000))) throw new Error("not on the clipboard; screen: " + gist(hd.shell.screenText()));
       });
 
       await check("terminal re-attach", async () => {
         // What a page does with a terminal that already runs, on this page's own shell.
         if (!hd.shell || hd.shell.count() !== 1) throw new Skip("no shell tab");
-        hd.shell.sendText("clear; kept=yes; printf '\\033[31mred\\033[0m\\n'; seq 1 5\r");
+        hd.shell.sendText("clear; " + (IS_WINDOWS ? "$kept='yes'" : "kept=yes") + "; " + prints("\x1b[31mred\x1b[0m\n") + "; " + counts(5) + "\r");
         if (!(await until(() => /red\n1\n2\n3\n4\n5\n/.test(hd.shell!.screenText()), 5000))) throw new Error("no output; screen: " + gist(hd.shell.screenText()));
         await sleep(300);
         const before = hd.shell.screenText();
@@ -449,7 +511,7 @@ export async function runSmoke(mode: string, hd: SmokeHandles): Promise<void> {
         if (!(await until(() => unwrapped(hd.shell!.screenText()).includes(want), 5000))) {
           throw new Error("the quoted path was not typed; screen: " + gist(hd.shell.screenText()));
         }
-        hd.shell.sendText("\x15");
+        hd.shell.sendText(NO_LINE);
         return "typed " + want;
       });
 
@@ -469,7 +531,7 @@ export async function runSmoke(mode: string, hd: SmokeHandles): Promise<void> {
           throw new Error("the row's path was not typed; screen: " + gist(hd.shell.screenText()));
         }
         row.dispatchEvent(new DragEvent("dragend", { bubbles: true }));
-        hd.shell.sendText("\x15");
+        hd.shell.sendText(NO_LINE);
         return "typed " + path;
       });
 
@@ -730,6 +792,8 @@ async function viewerFiles(
   };
   const tick = "`".repeat(3);
 
+  await check("frames and the app", async () => framesAndTheApp(need(), (path) => openInEditor2(hd, path, (b) => !!b.querySelector("iframe, .ed-msg")), await api.appEnv("TETHER_SMOKE_HAND").catch(() => null)));
+
   await check("markdown render", async () => {
     const path = need() + "/render.md";
     const text = [
@@ -796,9 +860,11 @@ async function viewerFiles(
     const outside = assetUrl(need() + "/outside.svg");
     const sibling = assetUrl(dir + "-inside.svg");
     const page = [
-      "<!doctype html><html><body><h1>Preview fixture</h1><script>",
+      "<!doctype html><html><body><h1>Preview fixture</h1><img src='inside.svg?first' onload='window.first=1' onerror='window.first=0'><script>",
       "var r = { tetherSmoke: 1, ran: true, inside: '', outside: '', sibling: '' };",
-      "var left = 3;",
+      "var left = 4;",
+      "addEventListener('load', function () { r.first = window.first; done(); });",
+      "addEventListener('securitypolicyviolation', function (e) { r.why = (r.why || '') + ' ' + e.effectiveDirective + ' refused ' + e.blockedURI; });",
       "function done() { if (--left === 0) parent.postMessage(r, '*'); }",
       "function probe(key, src) { var i = new Image();",
       "  i.onload = function () { r[key] = 'loaded'; done(); };",
@@ -828,6 +894,7 @@ async function viewerFiles(
       if (!body.querySelector("iframe")) throw new Error("the preview made no frame");
       await sleep(1500);
       if (report) throw new Error("the page's script ran before anybody asked for it");
+      if (IS_WINDOWS && !/<img[^>]*src="data:image\/svg/.test(body.querySelector("iframe")!.srcdoc)) throw new Error("the still page does not carry its picture");
       const run = Array.from(body.querySelectorAll<HTMLElement>(".ed-banner button")).find((b) => b.textContent === "Run this page");
       if (!run) throw new Error("there is no button to run the page");
       run.click();
@@ -841,9 +908,32 @@ async function viewerFiles(
       window.removeEventListener("message", onMessage);
     }
     const v = previewVerdict(report);
-    if (!v.ok) throw new Error(v.why);
+    if (!v.ok) {
+      const inside = assetUrl(dir + "/inside.svg");
+      const here = await fetch(inside).then((r) => "answers " + r.status, String);
+      throw new Error(v.why + "; its policy: " + ((report as { why?: string } | null)?.why ?? "said nothing") + "; to Tether's own page " + inside + " " + here);
+    }
     const got = report as unknown as { sibling: string };
     if (got.sibling !== "blocked") throw new Error("a file beside the page's folder was not refused (" + got.sibling + ")");
+    // A new frame each time, and what stands in the page is there from the start. Going back stays what it was.
+    const body = document.querySelector<HTMLElement>(".ed-html")!.parentElement!;
+    const press = (text: string) => Array.from(document.querySelectorAll<HTMLElement>(".ed-banner button")).find((b) => b.offsetParent && b.textContent === text)?.click();
+    const steps = history.length;
+    window.addEventListener("message", onMessage);
+    try {
+      for (let n = 0; n < 8; n++) {
+        press("Stop");
+        await until(() => body.querySelector("iframe")?.getAttribute("sandbox") === "allow-scripts", 3000);
+        report = null;
+        press("Run this page");
+        await until(() => report !== null, 5000);
+        const seen = report as (PreviewReport & { first?: number }) | null;
+        if (seen?.first !== 1 || seen.inside !== "loaded") throw new Error("frame " + n + " got its picture: at first " + (seen?.first ?? "nothing said") + ", later " + seen?.inside);
+      }
+    } finally {
+      window.removeEventListener("message", onMessage);
+    }
+    if (history.length !== steps) throw new Error("the frames left " + (history.length - steps) + " steps to go back");
     return "still at first; then the script ran, own folder loads, other folders refused";
   });
 
@@ -906,11 +996,14 @@ async function viewerFiles(
       dir + "/document.xml",
       '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Smoke letter</w:t></w:r></w:p></w:body></w:document>',
     );
+    const pc =
+      "clear; cd " + shq(dir) + "; [IO.File]::WriteAllBytes((Join-Path $PWD beep.wav), [byte[]](@(" + wav.replace(/\\0(\d{3})|(.)/g, (_, o: string, c: string) => (o ? parseInt(o, 8) : c.charCodeAt(0)) + ",").slice(0, -1) +
+      ") + @(128) * 8000)); mkdir -Force word > $null; cp document.xml word; Compress-Archive word letter.zip; mv letter.zip letter.docx; echo made-$((40+2))-bytes\r";
     hd.shell.sendText(
-      "clear; cd " + shq(dir) + " && { printf '%b' " + shq(wav) + "; head -c 8000 /dev/zero | tr '\\000' '\\200'; } > beep.wav" +
+      IS_WINDOWS ? pc : "clear; cd " + shq(dir) + " && { printf '%b' " + shq(wav) + "; head -c 8000 /dev/zero | tr '\\000' '\\200'; } > beep.wav" +
         " && mkdir -p word && cp document.xml word/ && zip -q letter.docx word/document.xml && echo made-$((40+2))-bytes\r",
     );
-    if (!(await until(() => hd.shell!.screenText().includes("made-42-bytes"), 5000))) throw new Skip("could not make the files");
+    if (!(await until(() => hd.shell!.screenText().includes("made-42-bytes"), IS_WINDOWS ? 15000 : 5000))) throw new Skip("could not make the files");
     const sound = await openInEditor2(hd, dir + "/beep.wav", (b) => !!b.querySelector("audio, .ed-bin, .ed-msg"));
     const audio = sound.querySelector("audio");
     if (!audio) throw new Error("no player for a sound");
@@ -929,7 +1022,7 @@ async function viewerFiles(
       "<!doctype html><html><body><h1>Project fixture</h1><script>",
       "var r = { tetherSmoke: 2, ran: true, inside: '', network: '', parent: 'open', peers: window.RTCPeerConnection || window.webkitRTCPeerConnection ? 'open' : 'closed' };",
       "try { void parent.document.title } catch (_) { r.parent = 'closed' }",
-      "document.addEventListener('securitypolicyviolation', function (e) { if (/^connect-src|^default-src/.test(e.effectiveDirective)) { r.network = 'blocked'; done(); } });",
+      "document.addEventListener('securitypolicyviolation', function (e) { r.why = (r.why || '') + ' ' + e.effectiveDirective + ' refused ' + e.blockedURI + ' by ' + e.originalPolicy; if (/^connect-src|^default-src/.test(e.effectiveDirective)) { r.network = 'blocked'; done(); } });",
       "function done() { if (!r.inside || !r.network || r.sent) return; r.sent = 1; parent.postMessage(r, '*');",
       "  var a = document.createElement('a'); a.href = '../STATE.md'; document.body.append(a); a.click();",
       "  setTimeout(function () { location = 'evil.html' }, 300); }",
@@ -946,7 +1039,7 @@ async function viewerFiles(
     await api.fsWriteText("local", dir + "/index.html", page);
     await api.fsWriteText("local", docs + "/STATE.md", "# State\n");
     // the page is older than the notes
-    hd.shell.sendText("clear; touch -t 202001010000 " + shq(dir + "/index.html") + " && echo old-$((40+2))-page\r");
+    hd.shell.sendText("clear; " + (IS_WINDOWS ? "(gi " + shq(dir + "/index.html") + ").LastWriteTime = '2020-01-01'; " : "touch -t 202001010000 " + shq(dir + "/index.html") + " && ") + "echo old-$((40+2))-page\r");
     if (!(await until(() => hd.shell!.screenText().includes("old-42-page"), 5000))) throw new Error("could not make the page older");
 
     let report: OwnPageReport | null = null;
@@ -973,7 +1066,11 @@ async function viewerFiles(
         tab: document.querySelector(".ed-tab.is-active .ed-tab-name")?.textContent ?? "",
         line: line(),
       });
-      if (!v.ok) throw new Error(v.why);
+      if (!v.ok) {
+        const inside = folderUrl(api.fileUrl("/"), dir) + "inside.svg";
+        const here = await fetch(inside).then((a) => "answers " + a.status, String);
+        throw new Error(v.why + "; its policy: " + ((report as { why?: string } | null)?.why ?? "said nothing") + "; to Tether's own page " + inside + " " + here);
+      }
     } finally {
       window.removeEventListener("message", onMessage);
     }
@@ -1006,7 +1103,7 @@ async function viewerFiles(
     if (!(await until(() => (cm.textContent || "").includes("typed here"), 3000))) throw new Error("typing into the editor did nothing");
     // something else (Claude, say) writes the file meanwhile
     await api.fsWriteText("local", path, "written by someone else, and longer\n");
-    cm.dispatchEvent(new KeyboardEvent("keydown", { key: "s", code: "KeyS", keyCode: 83, metaKey: true, bubbles: true, cancelable: true }));
+    cm.dispatchEvent(new KeyboardEvent("keydown", { key: "s", code: "KeyS", keyCode: 83, ...main(), bubbles: true, cancelable: true }));
     const banner = () => body.querySelector<HTMLElement>(".ed-banner-ask [data-act=overwrite]");
     if (!(await until(() => !!banner(), 5000))) {
       const now = (await api.fsReadText("local", path)).text;
@@ -1029,7 +1126,7 @@ async function viewerFiles(
     // Bytes that are not UTF-8 can only come from outside the page: the shell tab writes them.
     if (!hd.shell || hd.shell.count() !== 1) throw new Skip("no shell tab to make the file with");
     const path = need() + "/latin1.txt";
-    hd.shell.sendText("clear; printf 'caf\\351 au lait\\n' > " + shq(path) + " && echo made-$((40+2))-file\r");
+    hd.shell.sendText("clear; " + (IS_WINDOWS ? "[IO.File]::WriteAllBytes(" + shq(path) + ", [byte[]](99,97,102,233,32,97,117,32,108,97,105,116,10)); " : "printf 'caf\\351 au lait\\n' > " + shq(path) + " && ") + "echo made-$((40+2))-file\r");
     if (!(await until(() => hd.shell!.screenText().includes("made-42-file"), 5000))) throw new Error("could not write " + path);
     const body = await openInEditor(hd, path, hd.editor?.count() ?? 0);
     const note = Array.from(body.querySelectorAll<HTMLElement>(".ed-banner")).find((b) => /Not UTF-8/.test(b.textContent || ""));
@@ -1144,7 +1241,7 @@ async function sessionRows(
     hd.ctx.openSession(s);
     if (!(await until(() => tabs.count() === 1, 5000))) throw new Error("no tab opened");
     if (!(await shown(mark))) throw new Error("the program did not start; screen: " + gist(tabs.screenText()));
-    const screen = unwrapped(tabs.screenText());
+    const screen = unwrapped(tabs.screenText()).replace(/\\(?=\w|\.)/g, "/");
     // the same id, never a copy; Remote Control follows unless the account has it off
     const args = "args=[--resume " + s.sessionId;
     const rc = args + ' --settings {"remoteControlAtStartup":true}]';

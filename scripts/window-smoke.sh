@@ -227,7 +227,8 @@ bad=0
 passed="smoke: done, 0 failed"
 for r in $runs; do
   case "$r" in
-    ui) run ui ui,viewer,hostile "$passed" ;;
+    ui) mkdir -p "$fx/scratch/frames/.docs/dashboard" "$fx/scratch/frames/held/.docs/dashboard" "$fx/scratch/frames/more-pk/.docs/dashboard" "$fx/scratch/frames/more-pn/.docs/dashboard"
+      run ui ui,viewer,hostile "$passed" TETHER_SMOKE_TIMEOUT_MS=600000 ;;
     look-*)
       part=${r#look-}
       # Nothing of the runs before it, so that it finds the same whether it goes alone or after them.

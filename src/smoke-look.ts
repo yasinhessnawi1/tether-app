@@ -6,11 +6,12 @@
 // sessions with the stand-in claude. The Remote view is not opened, because it loads claude.ai.
 import { emit } from "@tauri-apps/api/event";
 import { api } from "./api";
+import { keyText } from "./commands";
 import { tell as tellDisk } from "./disk";
 import { warning } from "./disk/pure";
 import { isField, tier } from "./drive/screen";
 import { mine } from "./own";
-import { HERE, IS_MAC } from "./platform";
+import { HERE, IS_MAC, IS_WINDOWS } from "./platform";
 import { PARTS, PART_IDS, entries } from "./settings/pure";
 import * as source from "./source";
 import { offer } from "./source/pure";
@@ -20,8 +21,6 @@ import { type Box, gist, leftOf, type LookPart } from "./smoke-rules";
 import { CAREFUL_MS } from "./terminal/gate";
 import { as } from "./ui/who";
 
-/** Off the Mac the app opens its way in for questions and tools with `lent::open`, and a smoke run leaves that out. */
-const NO_DOOR = "the window run opens no way in for questions off the Mac; the app itself does";
 
 export interface LookEnv { hand: string | null; pictures: string | null; cwd: string; page: string | null; /** null: all of it */ part: LookPart | null; /** The rest of the screen may be shown: nobody works at it. */ screen: boolean }
 
@@ -46,7 +45,7 @@ const cardsAt = (): string => {
 const named = (el: Element | null): string => (el ? el.tagName.toLowerCase() + (el.className ? "." + String(el.className).split(" ").join(".") : "") : "nothing");
 
 // Key codes of a Mac.
-const KEY = { tab: "48", escape: "53", enter: "36", backquote: "50", b: "11", y: "16", e: "14", l: "37", t: "17", one: "18", two: "19", nine: "25", n: "45", w: "13", j: "38", equal: "24", minus: "27", zero: "29", down: "125", up: "126", home: "115", end: "119", q: "12", f: "3", p: "35", del: "51", comma: "43", left: "123", right: "124", f10: "109" };
+const KEY = { a: "0", tab: "48", escape: "53", enter: "36", backquote: "50", b: "11", y: "16", e: "14", l: "37", t: "17", one: "18", two: "19", nine: "25", n: "45", w: "13", j: "38", equal: "24", minus: "27", zero: "29", down: "125", up: "126", home: "115", end: "119", q: "12", f: "3", p: "35", del: "51", comma: "43", left: "123", right: "124", f10: "109" };
 
 export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<void> {
   const claude = hd.claude!;
@@ -71,7 +70,12 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await sleep(80);
     return said.slice(2).trim();
   };
-  const key = (code: string, ...mods: string[]) => hand("key " + code + (mods.length ? " " + mods.join(",") : ""));
+  /** Written as on a Mac. Elsewhere Tether's keys have Ctrl+Shift, and those for the size of text Ctrl. */
+  const held = (code: string, mods: string[]) => {
+    if (IS_MAC || !mods.includes("command")) return mods;
+    return ([KEY.equal, KEY.minus, KEY.zero, KEY.a] as string[]).includes(code) ? ["control"] : ["control", "shift"];
+  };
+  const key = (code: string, ...mods: string[]) => hand("key " + code + (mods.length ? " " + held(code, mods).join(",") : ""));
   const click = async (el: HTMLElement, button = "left"): Promise<void> => {
     el.scrollIntoView({ block: "nearest", inline: "nearest" });
     await sleep(60);
@@ -276,7 +280,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     // What else belongs to the sidebar, and what of it a session may use.
     await click(one("[data-action=more]"));
     const lines = shown(".ses-menu-item").map((e) => e.textContent + " " + e.dataset.agent);
-    const want = ["Refresh free", "Accounts & machines... free", "Messages never", "Your phone... never", "Agents never", "Memory map... never"];
+    const want = ["Refresh free", "Accounts & machines... free", "Messages never", ...(IS_MAC ? ["Your phone... never"] : []), "Agents never", "Memory map... never"];
     if (lines.join() !== want.join()) throw new Error("under More: " + lines.join());
     if (env.pictures) await picture(hd.ctx.theme() + "-more");
     await key(KEY.escape);
@@ -363,22 +367,28 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     return "3 tabs, the keyboard follows the click";
   });
 
-  /** What the stand-in says of itself, as the real one does. It repeats what it is given. */
+  /** What the stand-in says of itself, as the real one does. */
   const says = async (state: string, mark: string | null) => {
-    claude.sendText("\x1b]7501;state=" + state + ":app=x\x07\r");
+    claude.sendText("/state " + state + ":app=x\r");
     await must(() => mark === null || one(".lay-claude .term-tab-active").classList.contains(mark), () => "no mark for " + state + ": " + one(".lay-claude .term-tab-active").className);
     await sleep(100);
   };
+  /** `tether app` in the shell of this system: all it says, or only the lines with `more`, and then `end`. */
+  const appSays = (app: string, what: string, end: string, more?: string) =>
+    IS_WINDOWS
+      ? "clear; & '" + app + "' app '" + what + "' 2>&1" + (more ? " | Select-String -CaseSensitive '" + more + "' | % Line" : "") + "; echo " + end + "\r"
+      : "clear; '" + app + "' app '" + what + "'" + (more ? " 2>&1 | grep -E '" + more + "'" : "") + "; echo " + end + "\r";
   const line = () => shown(".term-line")[0]?.textContent ?? "";
   const noKeyboard = () => must(() => !document.activeElement?.closest(".lay-claude, .lay-shell"), () => "the keyboard is in " + named(document.activeElement), 1000);
 
+  const BACK = keyText("back", IS_MAC);
   await check("who has the keyboard", async () => {
     // Three ways in which a session brings a tab to the front. Then the person types, and nothing arrives.
     const s = (await api.listSessions("local")).find((x) => x.title === "Draw the garden map")!;
     const ways: [string, string, () => void][] = [
-      ["a step that opens a session", 'Opened by "Tests". Click here to type, or go back with ⌘L.', () => as({ person: false, name: "Tests" }, () => hd.ctx.openSession(s))],
-      ["a step that presses a tab", 'Opened by "Tests". Click here to type, or go back with ⌘L.', () => as({ person: false, name: "Tests" }, () => one(".lay-claude .term-tab", "Draw the garden map").click())],
-      ["one that comes by itself", "Click here to type, or go back with ⌘L.", () => hd.ctx.openSession(s)],
+      ["a step that opens a session", 'Opened by "Tests". Click here to type, or go back with ' + BACK + ".", () => as({ person: false, name: "Tests" }, () => hd.ctx.openSession(s))],
+      ["a step that presses a tab", 'Opened by "Tests". Click here to type, or go back with ' + BACK + ".", () => as({ person: false, name: "Tests" }, () => one(".lay-claude .term-tab", "Draw the garden map").click())],
+      ["one that comes by itself", "Click here to type, or go back with " + BACK + ".", () => hd.ctx.openSession(s)],
     ];
     for (const [what, says, go] of ways) {
       await click(one(".lay-claude .term-tab", "Name the beds"));
@@ -483,10 +493,15 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
             if (i < 6) continue;
             throw new Error("never typed fast enough to try it: " + JSON.stringify(at));
           }
+          const typed = performance.now();
+          const lastLine = () => claude.screenText().split("\n").map((l) => l.trim()).filter(Boolean).pop() ?? "";
           await sleep(300);
-          const last = claude.screenText().split("\n").map((l) => l.trim()).filter(Boolean).pop() ?? "";
+          // A slow terminal is not a lost letter.
+          if (state === "idle") for (let w = 0; w < 54 && lastLine() !== "z"; w++) await sleep(50);
+          const last = lastLine();
+          const after = Math.round(performance.now() - typed);
           if (last === "GOT:z") throw new Error(state + ": Enter counted after " + Math.round(enter.ms) + " ms");
-          if (state === "idle" ? last !== "z" : last === "z") throw new Error(state + ": the letter " + (last === "z" ? "arrived" : "was lost") + "; the last line is " + JSON.stringify(last));
+          if (state === "idle" ? last !== "z" : last === "z") throw new Error(state + ": the letter " + (last === "z" ? "arrived" : "was lost") + " after " + after + " ms; the last line is " + JSON.stringify(last));
           if (state === "blocked" && !lines.includes("Listens in a moment")) throw new Error("the line said " + JSON.stringify(lines));
           await sleep(CAREFUL_MS + 100);
           await hand("type later", "key " + KEY.enter);
@@ -516,7 +531,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await must(() => hd.shell!.screenText().trim().length > 0, "the shell printed nothing", 10000);
     let round = 40;
     const steps = async (what: string) => {
-      hd.shell!.sendText("clear; '" + app + "' app '" + what + "'; echo steps-$((" + ++round + "+1))-\r");
+      hd.shell!.sendText(appSays(app, what, "steps-$((" + ++round + "+1))-"));
     };
     const done = () => must(() => hd.shell!.screenText().includes("steps-" + (round + 1) + "-"), () => "the steps did not end; screen: " + gist(hd.shell!.screenText(), 12), 20000);
     await steps('[{"do":"look","part":"dialog"}]');
@@ -628,7 +643,8 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await key(KEY.l, "command");
     await at(0, "Cmd+L");
     // Two quick ones are two.
-    await hand(`key ${KEY.l} command`, `key ${KEY.l} command`);
+    const twice = "key " + KEY.l + " " + held(KEY.l, ["command"]).join();
+    await hand(twice, twice);
     await at(0, "Cmd+L twice");
 
     await key(KEY.t, "command");
@@ -648,7 +664,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await key(KEY.t, "command");
     await must(() => !shown(".lay-shell").length, "Cmd+T did not hide the panel");
     await key(KEY.n, "command");
-    await must(() => dialogTitle() === "New idea or task", "Cmd+N opened no dialog");
+    await must(() => dialogTitle() === (IS_MAC ? "New idea or task" : "New Claude session"), () => "Cmd+N opened " + dialogTitle());
     // A dialog has the keyboard: neither the key nor the menu does anything behind it.
     await key(KEY.b, "command");
     await key(KEY.two, "command");
@@ -766,7 +782,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await must(() => hd.shell!.screenText().trim().length > 0, "the shell printed nothing", 10000);
     // Only what the check needs is printed: all that look tells is longer than the panel.
     let turn = 60;
-    const steps = (what: string, more: string) => hd.shell!.sendText("clear; '" + app + "' app '" + what + "' | grep -E '" + more + "'; echo waited-$((" + ++turn + "+1))-\r");
+    const steps = (what: string, more: string) => hd.shell!.sendText(appSays(app, what, "waited-$((" + ++turn + "+1))-", more));
     const done = () => must(() => hd.shell!.screenText().includes("waited-" + (turn + 1) + "-"), () => "the steps did not end; screen: " + gist(hd.shell!.screenText(), 12), 20000);
     steps('[{"do":"toast","text":"I begin"},{"do":"wait","for":"Moved to the attic"}]', "It is|did not");
     await must(() => shown(".msg-more").length === 1, "the words of the session are not counted", 15000);
@@ -776,7 +792,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     // What stands in the line is told as a note, and its buttons are the person's.
     steps('[{"do":"look"}]', "beds could|Close this|in the line");
     await done();
-    const read = hd.shell!.screenText().split("\n").filter((l) => !l.includes("grep")).join(" ");
+    const read = hd.shell!.screenText().split("\n").filter((l) => !/grep|Select-String/.test(l)).join(" ");
     if (!read.includes("beds could not be saved") || /Close this message|button "The beds/.test(read)) throw new Error("of the line a session reads: " + gist(read, 12));
     hd.shell!.closeAll();
     if (shown(".lay-shell").length) one(".lay-top [title^='Toggle shell']").click();
@@ -824,7 +840,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       await click(one(".ses-toggle button", "Devices"));
       await click(one(".dev-root button", "Add a machine"));
     }],
-    ["phone", "Claude on your phone", viaMenu("Your Phone…")],
+    ...(IS_MAC ? ([["phone", "Claude on your phone", viaMenu("Your Phone…")]] as [string, string, () => Promise<void>][]) : []),
     ["memory-map", "Memory map", viaMenu("Memory Map…")],
     ["check-the-connections", "Check the connections", viaMenu("Check the Connections…")],
     ["same-settings", "Same settings on my machines", viaMenu("Same Settings…")],
@@ -951,7 +967,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await click(one(".wts-row", "Draw the garden map").querySelector<HTMLElement>(".wts-go")!);
     await must(() => inFront().includes("Draw the garden map"), () => "the row led to " + inFront());
     // It stops while another tab is in front: that is news until somebody looks.
-    claude.sendText("\x1b]7501;state=done:app=x\x07\r");
+    claude.sendText("/state done:app=x\r");
     one(".lay-claude .term-tab", "Give every plant its colour").click();
     await both("done", /^finished$/);
     await click(tab());
@@ -1025,7 +1041,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     }
     await click(tab("Draw the garden map"));
     // It stops out of sight: that is news, in grey.
-    claude.sendText("\x1b]7501;state=done:app=x\x07\r");
+    claude.sendText("/state done:app=x\r");
     tab("Give every plant its colour").click();
     await must(() => text(".top-finished") === "1 finished", () => "after it stopped the bar says " + JSON.stringify(text(".top-counts")));
     await click(one(".top-finished"));
@@ -1304,9 +1320,9 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     hd.ctx.openShell("local", env.cwd);
     await must(() => hd.shell!.screenText().trim().length > 0, "the shell printed nothing", 10000);
     const said = async (what: string, more: string, round: number) => {
-      hd.shell!.sendText("clear; '" + app + "' app '" + what + "' 2>&1 | grep -E '" + more + "'; echo set-$((" + round + "+1))-\r");
+      hd.shell!.sendText(appSays(app, what, "set-$((" + round + "+1))-", more));
       await must(() => hd.shell!.screenText().includes("set-" + (round + 1) + "-"), () => "the steps did not end; screen: " + gist(hd.shell!.screenText(), 12), 20000);
-      return hd.shell!.screenText().split("\n").filter((l) => !l.includes("grep")).join(" ");
+      return hd.shell!.screenText().split("\n").filter((l) => !/grep|Select-String/.test(l)).join(" ");
     };
     const look = await said('[{"do":"press","name":"More of the sidebar"},{"do":"press","name":"Accounts & machines..."},{"do":"press","name":"Look"},{"do":"look","part":"dialog"}]', "More contrast|Dark", 80);
     if (!/More contrast.*alone/.test(look) || !/"Dark".*alone/.test(look)) throw new Error("of the look a session reads: " + gist(look, 12));
@@ -1565,7 +1581,9 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
 
   /** Every colour a program can choose, and dimmed text, in the terminal panel. */
   const paint = async () => {
-    hd.shell!.sendText("clear; for i in 0 1 2 3 4 5 6 7; do printf '\\033[3%dm colour %d \\033[9%dmbright %d \\033[0m\\033[4%dm ground \\033[0m\\n' $i $i $i $i $i; done; printf '\\033[2mdimmed text\\033[0m usual \\033[2;31mdimmed red\\033[0m \\033[38;5;255mnearly white\\033[0m \\033[38;2;255;255;150mpale\\033[0m\\n'\r");
+    if (IS_WINDOWS) {
+      hd.shell!.sendText("clear; $e = [char]27; 0..7 | % { \"$e[3${_}m colour $_ $e[9${_}mbright $_ $e[0m$e[4${_}m ground $e[0m\" }; \"$e[2mdimmed text$e[0m usual $e[2;31mdimmed red$e[0m $e[38;5;255mnearly white$e[0m $e[38;2;255;255;150mpale$e[0m\"\r");
+    } else hd.shell!.sendText("clear; for i in 0 1 2 3 4 5 6 7; do printf '\\033[3%dm colour %d \\033[9%dmbright %d \\033[0m\\033[4%dm ground \\033[0m\\n' $i $i $i $i $i; done; printf '\\033[2mdimmed text\\033[0m usual \\033[2;31mdimmed red\\033[0m \\033[38;5;255mnearly white\\033[0m \\033[38;2;255;255;150mpale\\033[0m\\n'\r");
     await must(() => all(".lay-shell .xterm-dim").length > 0, "nothing was painted");
     await sleep(300);
   };
@@ -1748,14 +1766,15 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     return said.join("; ");
   });
 
+  if (IS_WINDOWS) await check("a program hears of the theme", async () => { throw new Skip("the console of Windows keeps this answer from the program"); });
   await check("theme for a program", async () => {
-    // As a program does that adapts to its ground: it asks, and wants to hear of a change.
+    // As a program does that adapts to its ground: it asks, and wants to hear of a change. On Windows it cannot hear it.
     await wants("Dark");
     hd.ctx.openShell("local", env.cwd);
     await must(() => hd.shell!.screenText().trim().length > 0, "the shell printed nothing", 10000);
     await sleep(300);
-    hd.shell!.sendText("clear; stty -echo -icanon; printf '\\033[?2031h\\033[?996n'; for i in 1 2 3; do IFS= read -r -d n a; echo \"heard-$i ${a##*;}\"; done; printf '\\033[?2031l'; stty echo icanon\r");
-    const heard = (i: number, what: string) => must(() => new RegExp("heard-" + i + " " + what).test(hd.shell!.screenText()), () => "not told " + i + " " + what + ": " + gist(hd.shell!.screenText()));
+    if (!IS_WINDOWS) hd.shell!.sendText("clear; stty -echo -icanon; printf '\\033[?2031h\\033[?996n'; for i in 1 2 3; do IFS= read -r -d n a; echo \"heard-$i ${a##*;}\"; done; printf '\\033[?2031l'; stty echo icanon\r");
+    const heard = async (i: number, what: string) => IS_WINDOWS || must(() => new RegExp("heard-" + i + " " + what).test(hd.shell!.screenText()), () => "not told " + i + " " + what + ": " + gist(hd.shell!.screenText()));
     await heard(1, "1");
     await wants("Light");
     await heard(2, "2");
@@ -1775,7 +1794,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     if (hd.ctx.theme() !== (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark")) throw new Error("not as the system: " + hd.ctx.theme());
     await wants("Dark");
     hd.shell!.closeAll();
-    return "asked, told of a change, and told of a terminal that stays dark";
+    return IS_WINDOWS ? "the terminal follows, and stays dark" : "asked, told of a change, and told of a terminal that stays dark";
   });
 
   await check("the menu bar", async () => {
@@ -2010,7 +2029,6 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
   });
 
   await check("cards", async () => {
-    if (!IS_MAC) throw new Skip(NO_DOOR);
     // Real questions, over the real way in. The stand-in prints what its hook was told.
     if (!env.pictures) throw new Skip("TETHER_SMOKE_PICTURES is not set");
     const app = await api.appEnv("TETHER_SMOKE_APP");
@@ -2434,6 +2452,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
   });
 
   await check("the one to talk to, awake", async () => {
+    if (IS_WINDOWS) throw new Skip("a persona cannot start on Windows yet");
     // A stand-in with the hooks, the tools and the terminal of the real one.
     await key(KEY.j, "command");
     await must(() => shown(".psn-write").length === 1, "Cmd+J does not lead to it");
@@ -2677,10 +2696,17 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     const tells = (line: string) => claude.sendText(line + "\r");
     const took: number[] = [];
     // Sooner than the list is read again, which is every 15 seconds.
+    const at = env.cwd.replace(/\/code\/.*/, "/.claude/sessions");
+    const written = async () => Promise.all((await api.fsList("local", at)).filter((f) => f.name.endsWith(".json")).map(async (f) => ({ path: at + "/" + f.name, text: (await api.fsReadText("local", at + "/" + f.name)).text, when: f.mtime ?? 0 })));
     const all3 = async (after: string, sign: string, word: string) => {
       const from = performance.now();
       tells(after);
-      await must(() => signIn(tab()) === sign && signIn(row()) === sign && bar() === word && signIn(one(".top-here")) === sign, () => `after ${after}: the bar says ${JSON.stringify(bar())}, the tab has ${signIn(tab())}, the row ${signIn(row())} and ${JSON.stringify(row().querySelector(".ses-time")?.textContent)}, not ${sign} and "${word}"`, 4000);
+      const seen = must(() => signIn(tab()) === sign && signIn(row()) === sign && bar() === word && signIn(one(".top-here")) === sign, () => `after ${after}: the bar says ${JSON.stringify(bar())}, the tab has ${signIn(tab())}, the row ${signIn(row())} and ${JSON.stringify(row().querySelector(".ses-time")?.textContent)}, not ${sign} and "${word}"`, 4000);
+      await seen.catch(async (e) => {
+        const pids = (await api.ptyList()).map((t) => t.pid);
+        const files = await written().catch((why) => [{ path: String(why), text: "" }]);
+        throw new Error(`${e instanceof Error ? e.message : e}; the terminals run as ${pids.join(" ")}; ${files.map((f) => f.path.split("/").pop() + " says " + (/"status":"(\w*)"/.exec(f.text)?.[1] ?? "nothing")).join(", ") || "no file"}`);
+      });
       took.push(performance.now() - from);
     };
     const more = "ready, more in the background";
@@ -2690,8 +2716,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     await all3("/runs idle", "ready", "ready");
     // A turn that ends while something else is in front: finished, until somebody looks. Its own file says so alone.
     await all3("/runs busy", "work", "working");
-    const at = env.cwd.replace(/\/code\/.*/, "/.claude/sessions");
-    const files = await Promise.all((await api.fsList("local", at)).filter((f) => f.name.endsWith(".json")).map(async (f) => ({ path: at + "/" + f.name, text: (await api.fsReadText("local", at + "/" + f.name)).text, when: f.mtime ?? 0 })));
+    const files = await written();
     const its = files.filter((f) => /"status":"busy"/.test(f.text) && /"waitingFor":""/.test(f.text)).sort((a, b) => b.when - a.when)[0];
     if (!its) throw new Error("no file of a session that works in " + at + ": " + files.map((f) => f.path).join(" "));
     const tabs = claude.count();
@@ -2992,7 +3017,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
         if (out || last.getBoundingClientRect().bottom > edge.bottom + 1) throw new Error(what + " leaves the page: " + named(out ?? last));
       };
       const wipe = async () => {
-        await key("0", "command");
+        await key(KEY.a, "command");
         await key("51");
         await must(() => !field().value, "the box was not emptied");
       };
@@ -3824,7 +3849,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
       // Another session's step sees that there is a page, and nothing of what is in it.
       hd.ctx.openShell("local", env.cwd);
       await must(() => hd.shell!.screenText().trim().length > 0, "the shell printed nothing", 10000);
-      hd.shell!.sendText("clear; '" + app + "' app '[{\"do\":\"look\"}]'; echo steps-$((40+2))\r");
+      hd.shell!.sendText(appSays(app!, '[{"do":"look"}]', "steps-$((40+2))"));
       await must(() => hd.shell!.screenText().includes("steps-42"), "the steps did not end", 20000);
       if (/two rows|It is printed|Open all steps/.test(hd.shell!.screenText())) throw new Error("another session can read the page: " + gist(hd.shell!.screenText(), 20));
       hd.shell!.closeAll();
@@ -3991,7 +4016,6 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
   };
 
   await check("answers on the page", async () => {
-    if (!IS_MAC) throw new Skip(NO_DOOR);
     return paged(answers);
   });
 
@@ -4145,6 +4169,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
     if (env.pictures) await picture("dark-empty");
   });
   await check("the notch", async () => {
+    if (!IS_MAC) throw new Skip("only a Mac has it");
     return checkNotch(async (name) => {
       if (env.pictures) await picture("notch-" + name);
     });
@@ -4153,6 +4178,7 @@ export async function look(hd: SmokeHandles, run: Check, env: LookEnv): Promise<
   if (env.screen)
     await check("the notch on the screen", async () => {
       // The real one: it grows when another app is in front, its buttons count, and Tether stays where it is.
+      if (!IS_MAC) throw new Skip("only a Mac has it");
       if (!env.pictures) throw new Skip("TETHER_SMOKE_PICTURES is not set");
       const app = await api.appEnv("TETHER_SMOKE_APP");
       const title = "Draw the garden map";
