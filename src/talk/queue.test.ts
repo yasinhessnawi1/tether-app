@@ -92,3 +92,29 @@ it("what did not work out keeps the terminal until the person has been there", (
   faces.see(f, none, 20);
   expect([faces.now().face, why]).toEqual(["view", ["no proof"]]);
 });
+
+describe("something picked for the box", () => {
+  it("puts what was written aside, and loses none of it", () => {
+    const q = new Queue(nothing(), () => {});
+    expect(q.picked("/deploy ")).toBe("/deploy ");
+    expect(q.kept.aside).toBeNull();
+    q.write("half a line");
+    expect([q.picked("/deploy "), q.kept.aside]).toEqual(["/deploy ", "half a line"]);
+    // One is put aside already.
+    q.write("and another\n");
+    expect([q.picked("/deploy "), q.kept.aside]).toEqual(["and another\n/deploy ", "half a line"]);
+  });
+  it("takes the place of the words it was looked for with", () => {
+    const q = new Queue(nothing(), () => {});
+    q.write("/dep");
+    expect([q.picked("/deploy "), q.kept.aside]).toEqual(["/deploy ", null]);
+  });
+  it("leaves the long texts with what was put aside", () => {
+    const q = new Queue(nothing(), () => {});
+    const mark = q.fold("a\nb");
+    q.write("Look at " + mark);
+    q.write(q.picked("/deploy "));
+    q.sent("/deploy ");
+    expect(q.unfold(q.kept.aside!)).toBe("Look at a\nb");
+  });
+});

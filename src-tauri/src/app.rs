@@ -9,7 +9,7 @@ use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, Url, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
 
-use crate::{again, ask, call, carry, cli, desk, disk, drive, picture, fsops, idea, keeper, lent, machines, memory, moving, news, notch, own, pdf, peer, persona, profiles, prs, pty, remote, mind, remote_view, room, served, sessions, shelf, source, standing, switch, talk, telegram, update, util, written};
+use crate::{again, ask, call, carry, cli, desk, dictate, disk, drive, picture, fsops, idea, keeper, lent, link, machines, memory, moving, news, notch, over_ssh, own, pdf, peer, persona, profiles, prs, pty, remote, mind, remote_view, room, served, sessions, settings, shelf, source, ssh_back, standing, switch, talk, telegram, update, util, written};
 
 pub const MAIN_WINDOW: &str = "main";
 /// What a line of the menu does, by its id in src/commands.ts.
@@ -296,7 +296,10 @@ fn keep_looking(app: AppHandle) {
                 crate::word::say(&found);
             }
             match found {
-                Ok(Some(_)) => drop(app.emit(EVENT_UPDATE_READY, ())),
+                Ok(Some(new)) => {
+                    update::note_waiting(&new.version);
+                    drop(app.emit(EVENT_UPDATE_READY, ()));
+                }
                 Ok(None) => {}
                 Err(e) => eprintln!("no look for a new version: {e}"),
             }
@@ -767,9 +770,10 @@ fn quit_without_page(app: &AppHandle, request: u64) {
             // The person stopped what ran: nothing brings it back, here or in the service.
             Some(false) => app_exit(app, 0),
             Some(true) => drop(std::thread::spawn(move || {
-                if let Err(e) = quit_and_keep(&app) {
-                    eprintln!("quit: the sessions could not be kept running: {e}");
-                }
+                util::told_if_not_kept(quit_and_keep(&app), |why| {
+                    eprintln!("quit: {why}");
+                    app.dialog().message(why).title("Tether is still open").kind(MessageDialogKind::Error).show(|_| {});
+                });
             })),
             None => {}
         }
@@ -1023,7 +1027,27 @@ fn also_at(ptys: &pty::PtyManager, place: &str) {
     }
 }
 
+/// What the person types reaches Claude as they typed it: no curly quotes, and "--all" keeps its two dashes.
+/// WebKit asks for these before it asks the system. Only for this run, nothing is written down.
+#[cfg(target_os = "macos")]
+fn words_stay() {
+    use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
+    // SAFETY: public methods of Foundation with their documented signatures. The strings end with a zero.
+    unsafe {
+        let no: Retained<AnyObject> = msg_send![class!(NSNumber), numberWithBool: false];
+        let all: Retained<AnyObject> = msg_send![class!(NSMutableDictionary), dictionary];
+        for name in [c"WebAutomaticQuoteSubstitutionEnabled", c"WebAutomaticDashSubstitutionEnabled"] {
+            let name: Retained<AnyObject> = msg_send![class!(NSString), stringWithUTF8String: name.as_ptr()];
+            let _: () = msg_send![&*all, setObject: &*no, forKey: &*name];
+        }
+        let settings: Retained<AnyObject> = msg_send![class!(NSUserDefaults), standardUserDefaults];
+        let _: () = msg_send![&*settings, registerDefaults: &*all];
+    }
+}
+
 pub fn run() {
+    #[cfg(target_os = "macos")]
+    words_stay();
     let _only = (!smoke_mode()).then(only_one);
     start_smoke_deadline();
     if !smoke_mode() {
@@ -1133,6 +1157,10 @@ pub fn run() {
             if webview.label() == MAIN_WINDOW && payload.event() == PageLoadEvent::Started {
                 webview.state::<pty::PtyManager>().detach_all();
                 webview.state::<persona::Personas>().detach_all();
+                // Whoever held a button there holds it no more.
+                dictate::page_gone(webview.app_handle());
+                talk::page_gone();
+                webview.state::<pty::PtyManager>().asks().pages_gone();
             }
         })
         .setup(|app| {
@@ -1156,10 +1184,12 @@ pub fn run() {
             if !smoke_mode() || smoke_look() {
                 show_questions(app.handle());
             }
+            talk::back::watch();
+            talk::lists::watch();
             if !smoke_mode() {
                 // After the above, which gives sessions the tools of Tether.
                 let h = app.handle().clone();
-                again::keep(app.state::<pty::PtyManager>().inner().clone(), again::WINDOW, move |news| match news {
+                let hears = move |news: again::News| match news {
                     again::News::Back(id) => drop(h.emit_to(MAIN_WINDOW, "tether://came-back", id)),
                     // Its tab hears it from the terminal itself.
                     again::News::Carried(_) => {}
@@ -1167,7 +1197,14 @@ pub fn run() {
                         again::say_lost(line);
                         let _ = h.emit_to(MAIN_WINDOW, "tether://not-back", ());
                     }
+                    again::News::Stands => drop(h.emit_to(MAIN_WINDOW, "tether://not-back", ())),
                     again::News::Stuck(why) => drop(h.emit_to(MAIN_WINDOW, "tether://not-carried", why)),
+                };
+                again::keep(app.state::<pty::PtyManager>().inner().clone(), again::WINDOW, hears.clone());
+                ssh_back::keep(app.state::<pty::PtyManager>().inner().clone(), ssh_back::WINDOW, hears);
+                let h = app.handle().clone();
+                over_ssh::keep(app.state::<pty::PtyManager>().inner().clone(), move |id, why| {
+                    let _ = h.emit_to(MAIN_WINDOW, "tether://far-needs", serde_json::json!({ "id": id, "why": why }));
                 });
                 let h = app.handle().clone();
                 own::watch(move || drop(h.emit_to(MAIN_WINDOW, "tether://own", ())));
@@ -1280,6 +1317,13 @@ pub fn run() {
             talk::commands::talk_list,
             talk::commands::talk_mode,
             talk::commands::talk_digit,
+            talk::commands::talk_voice,
+            talk::commands::talk_forms,
+            talk::commands::talk_left,
+            talk::commands::talk_leave,
+            talk::commands::talk_back,
+            talk::commands::talk_beside,
+            dictate::dictate,
             talk::commands::talk_lay,
             talk::commands::talk_task,
             talk::commands::talk_plugin,
@@ -1338,6 +1382,11 @@ pub fn run() {
             own::commands::own_put,
             own::commands::own_share,
             own::commands::own_about,
+            link::commands::command_look,
+            link::commands::command_add,
+            settings::commands::settings_changes,
+            settings::commands::settings_of,
+            settings::commands::settings_set,
             update_state,
             update_check,
             update_restart,
@@ -1377,7 +1426,7 @@ pub fn run() {
             }
             save_frame();
             // The person quit with a new version ready: the next start is that one.
-            if let (Some(new), false) = (update::ready(), SWAPPING.load(Ordering::SeqCst)) {
+            if let (Some(new), false) = (update::ready().filter(|_| settings::updates_alone()), SWAPPING.load(Ordering::SeqCst)) {
                 if let Err(e) = update::swap_after_exit(&new, update::Open::No) {
                     eprintln!("the new version is not in place yet: {e}");
                 }

@@ -4,9 +4,17 @@
 import { parseButtons, type Button } from "../docs/buttons";
 import { ARCHIVE_DAYS_DEFAULT, parseArchiveDays, parseMarks, parseNames, untilText, type ArchiveMark } from "../sessions/pure";
 import { webAddress } from "../remote/pure";
+import { HERE, hereBefore, hereCopy, readHere, type Here } from "../look/pure";
+
+/** The theme that was chosen last, or "system", for the moment before the settings are read. Up to 0.16 it was kept in the other key. */
+export const LS_THEME = "tether.own.theme";
+export const LS_OLD_THEME = "tether.theme";
 
 export type Theme = "dark" | "light";
-export type Kind = "name" | "mark" | "button" | "choice";
+/** Those that can be the same everywhere. */
+export type Shared = "name" | "mark" | "button" | "choice";
+/** "here" is what each device has for itself. */
+export type Kind = Shared | "here";
 /** `value` null takes it away. `quiet`: Tether noted it by itself, so a change of the person elsewhere wins. */
 export interface Change { kind: Kind; key: string; value: unknown; quiet?: boolean }
 /** One from before there was the file. `at`: when it was decided, where that is known. */
@@ -23,6 +31,8 @@ export interface Mine {
   /** null: as the system has it */
   theme: Theme | null;
   archiveDays: number;
+  /** on this device alone */
+  here: Here;
 }
 
 const isTheme = (v: unknown): v is Theme => v === "dark" || v === "light";
@@ -34,7 +44,7 @@ export const whole = <T>(v: T): T => JSON.parse(JSON.stringify(v), (_, x: unknow
 export function before(get: (key: string) => string | null): Old[] {
   const one = (kind: Kind, key: string, value: unknown, at: number | null = null): Old => ({ kind, key, value, at });
   const days = get("tether.ses.archiveDays");
-  const theme = get("tether.theme");
+  const theme = get(LS_OLD_THEME);
   return whole([
     ...Object.entries(parseNames(get("tether.ses.names"))).map(([id, name]) => one("name", id, name)),
     ...Object.entries(parseMarks(get("tether.ses.archive"))).map(([key, m]) => one("mark", key, m, Number.isSafeInteger(Math.floor(m.at)) && m.at >= 1 ? Math.floor(m.at) : null)),
@@ -43,7 +53,14 @@ export function before(get: (key: string) => string | null): Old[] {
     ),
     ...(days === null ? [] : [one("choice", "archiveDays", parseArchiveDays(days))]),
     ...(isTheme(theme) ? [one("choice", "theme", theme)] : []),
+    ...Object.entries(hereBefore(get)).map(([key, v]) => one("here", key, v)),
   ]);
+}
+
+/** The same, and what is for this device alone as the page last had it: the old keys of that stay as they were. */
+export function lastKnown(old: Old[], get: (key: string) => string | null): Old[] {
+  const copy = hereCopy(get);
+  return [...old.filter((o) => o.kind !== "here"), ...HERE.map((key): Old => ({ kind: "here", key, value: copy[key] ?? null, at: null }))];
 }
 
 const id = (e: { kind: string; key: string }) => e.kind + "\n" + e.key;
@@ -64,7 +81,9 @@ export function changedBefore(was: string | null, old: Old[]): Change[] {
   const now = JSON.parse(remembered(old)) as Change[];
   const values = new Map(had.map((h) => [id(h), JSON.stringify(h.value)]));
   const there = new Set(now.map(id));
-  return [...now.filter((n) => values.get(id(n)) !== JSON.stringify(n.value)), ...had.filter((h) => !there.has(id(h))).map((h) => ({ ...h, value: null }))];
+  // Of this device alone nothing was remembered up to 0.23: that is no change.
+  const changed = (n: Change) => values.get(id(n)) !== JSON.stringify(n.value) && (n.kind !== "here" || values.has(id(n)));
+  return [...now.filter(changed), ...had.filter((h) => !there.has(id(h))).map((h) => ({ ...h, value: null }))];
 }
 
 function readButton(key: string, v: unknown): Button | null {
@@ -75,7 +94,7 @@ function readButton(key: string, v: unknown): Button | null {
 
 /** The entries as the page uses them; one that is not what it should be is left out. */
 export function read(all: Entries): Mine {
-  const mine: Mine = { names: new Map(), marks: new Map(), buttons: [], theme: null, archiveDays: ARCHIVE_DAYS_DEFAULT };
+  const mine: Mine = { names: new Map(), marks: new Map(), buttons: [], theme: null, archiveDays: ARCHIVE_DAYS_DEFAULT, here: readHere(Object.fromEntries(all.filter(([kind]) => kind === "here").map(([, key, v]) => [key, v]))) };
   for (const [kind, key, value] of all) {
     if (kind === "name" && typeof value === "string" && value) mine.names.set(key, value);
     else if (kind === "mark") {
@@ -113,7 +132,7 @@ export interface OwnAbout {
   /** the person does not want to hear of those */
   declined: boolean;
   /** how many of each kind leave this computer */
-  counts: Record<Kind, number>;
+  counts: Record<Shared, number>;
   /** ids of the buttons that stay here: their address seems to hold a key */
   held: string[];
 }

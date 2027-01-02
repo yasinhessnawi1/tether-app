@@ -1,5 +1,6 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { broke, FrontBefore, signInUrl, cleanTitle, resumeArgs, sameSpec, startsOwnSession, clipboardText, fileUriPath, keptMeta, parseStatus, readNote, runsNow, writeNote, type TabNote } from "./util";
+import { broke, FrontBefore, signInUrl, cleanTitle, resumeArgs, sameSpec, startsOwnSession, clipboardText, fileUriPath, keptMeta, parseStatus, readNote, runsNow, strayNote, writeNote, type TabNote } from "./util";
 
 describe("cleanTitle", () => {
   it.each([
@@ -17,6 +18,11 @@ describe("cleanTitle", () => {
     ["", ""],
     ["✳ ", ""],
     ["Åpne filen", "Åpne filen"],
+    // As Windows calls a terminal whose program has said nothing yet.
+    ["C:\\Users\\ada\\.local\\bin\\claude.exe", ""],
+    ["Administrator: C:/Program Files/PowerShell/7/pwsh.exe", ""],
+    ["Look at C:\\tools\\a.exe", "Look at C:\\tools\\a.exe"],
+    ["C:\\Users\\ada\\garden", "C:\\Users\\ada\\garden"],
   ])("%j -> %j", (raw, want) => {
     expect(cleanTitle(raw)).toBe(want);
   });
@@ -177,6 +183,14 @@ describe("tab notes", () => {
     JSON.stringify({ v: 1, ...note, key: 3 }),
     JSON.stringify({ v: 1, ...note, spec: { machine: "local", kind: "claude" } }),
   ])("null for %s", (t) => expect(readNote(t)).toBeNull());
+  it("that cannot be read still give the terminal a tab", () => {
+    expect(strayNote("pty-1", "")).toEqual({ pane: "shell", key: "stray:pty-1", title: "From an earlier Tether", spec: { kind: "shell", machine: "local", cwd: "" } });
+    expect(strayNote("pty-1", JSON.stringify({ v: 2, ...note }))).toMatchObject({ pane: "shell", title: note.title, spec: { kind: "shell", machine: "local", cwd: "/w" } });
+    // Left on the screen of the device that opened it.
+    const far = JSON.stringify({ v: 2, spec: { machine: "peer:x" } });
+    expect([strayNote("pty-1", far), strayNote("far-1", far)?.spec.machine]).toEqual([null, "peer:x"]);
+    expect(readFileSync("src/main.ts", "utf8")).toContain("const n = readNote(p.note) ?? strayNote(p.id, p.note);");
+  });
 });
 
 describe("what runs in a terminal now", () => {

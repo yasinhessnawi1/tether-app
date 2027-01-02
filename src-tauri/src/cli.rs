@@ -32,6 +32,7 @@ Tether: your Claude Code sessions on every machine.
   tether check [name]    what works between your machines, and what does not
   tether status          this machine's name, and the machines it is paired with
   tether remove <name>   end a pairing
+  tether settings        see and change the settings, also of another computer: --on <name>
   tether serve           stay online for paired machines (pair starts this by itself)
   tether app <steps>     in a terminal of Tether: use its window, see `tether app help`
   tether update          get the newest version now (a running service does it by itself)
@@ -50,6 +51,7 @@ pub fn run(args: &[String]) -> Option<i32> {
         ["check", name] => check(Some(name)),
         ["status"] => status(),
         ["remove", name] => remove(name),
+        ["settings", rest @ ..] => crate::settings::run(rest),
         ["serve"] => serve(),
         // Windows starts it every few minutes, see `autostart`: while there is one, nothing is to do.
         #[cfg(windows)]
@@ -135,7 +137,6 @@ fn service(dir: &Path) -> Option<(i32, bool)> {
 }
 
 /// Whether a service is there. Only while its lock is held: what it said stays behind it.
-#[cfg(any(feature = "gui", test))]
 pub(crate) fn service_runs(dir: &Path) -> bool {
     online_lock(dir).is_ok_and(|l| l.is_none()) && service(dir).is_some()
 }
@@ -191,7 +192,9 @@ fn serve() -> Result<(), String> {
         update::sweep(&exe);
     }
     say("starting");
+    crate::talk::lists::watch();
     let follows = leaving(&dir);
+    crate::talk::back::watch();
     let ptys = PtyManager::default();
     let back = keeper::claim(&ptys);
     // After a crash of the window its sessions wait for the next one, where the person sees them.
@@ -220,12 +223,19 @@ fn serve() -> Result<(), String> {
     };
     // Only now: one that could not go online has not followed the window yet, and the next try does.
     let _ = std::fs::remove_file(dir.join(STANDS_IN));
-    crate::again::keep(ptys.clone(), crate::again::SERVICE, |news| match news {
+    let hears = |news| match news {
         crate::again::News::Back(id) => println!("a session came back in terminal {id}"),
         crate::again::News::Carried(id) => println!("a session at its limit goes on in terminal {id}"),
         // It stands in the log already.
-        crate::again::News::Lost(_) => {}
+        crate::again::News::Lost(_) | crate::again::News::Stands => {}
         crate::again::News::Stuck(why) => eprintln!("a session at its limit could not go on by itself: {why}"),
+    };
+    crate::again::keep(ptys.clone(), crate::again::SERVICE, hears);
+    crate::ssh_back::keep(ptys.clone(), crate::ssh_back::SERVICE, hears);
+    crate::over_ssh::keep(ptys.clone(), |id, why| {
+        if let Some(why) = why {
+            println!("the session in terminal {id} needs you: {why}");
+        }
     });
     say("online again");
     crate::disk::watch();
@@ -328,12 +338,17 @@ fn keep_new(exe: &Path) {
     std::thread::sleep(update::FIRST_LOOK);
     let mut first = true;
     loop {
+        let mut waits = None;
         let found = update::look();
         // Only now: one that is gone sooner each time would never get the version that mends it.
         if std::mem::take(&mut first) {
             update::service_stays();
         }
         match found {
+            Ok(Some(new)) if !crate::settings::updates_alone() => {
+                update::note_waiting(&new.version);
+                waits = Some(new);
+            }
             Ok(Some(new)) => match update::replace_service(&new, exe) {
                 Ok(()) => return println!("updated to {}", new.version),
                 Err(e) => eprintln!("the new version could not be put in place: {e}"),
@@ -341,7 +356,11 @@ fn keep_new(exe: &Path) {
             Ok(None) => {}
             Err(e) => eprintln!("no look for a new version: {e}"),
         }
-        std::thread::sleep(update::LOOK_EVERY);
+        let until = Instant::now() + update::LOOK_EVERY;
+        // Allowed after all: at once, and not only at the next look.
+        while Instant::now() < until && !(waits.is_some() && crate::settings::updates_alone()) {
+            std::thread::sleep(Duration::from_secs(5));
+        }
     }
 }
 
@@ -515,6 +534,9 @@ fn status() -> Result<(), String> {
     if online && autostart::ends_with_login() {
         println!("{UNTIL_LOGOUT}");
     }
+    if let Some(new) = update::waiting() {
+        println!("Tether {} is there, this is {}. Change to it with: tether update", crate::unseen::visible(&new), update::HERE);
+    }
     let peers = Store::open(&dir)?.all();
     if peers.is_empty() {
         println!("Not paired with any machine. Start with: tether pair");
@@ -629,6 +651,34 @@ fn clean(dir: &Path, copies: &Path) -> i32 {
     i32::from(fsops::delete_copies(copies).is_err() || !left.is_empty())
 }
 
+/// What the window keeps by itself, under the name of the app: drafts of open tabs, and sign-ins on
+/// web pages. It is only named, never deleted. `roots`: where a system puts such folders.
+fn of_the_window(roots: &[Option<PathBuf>]) -> Option<String> {
+    let mut there: Vec<String> =
+        roots.iter().flatten().map(|d| d.join("dev.tether.app")).filter(|d| d.is_dir()).map(|d| d.display().to_string()).collect();
+    there.dedup();
+    (!there.is_empty()).then(|| format!("What Tether's window kept stays too, also drafts and sign-ins on web pages: {}", there.join(", ")))
+}
+
+/// What has happened when an account that came in between cannot be signed out.
+const ENDED: &str = "Tether's terminals have ended, and it does not start by itself any more. Its files are still here.";
+
+/// Signs out the accounts that came in through Tether. An error leaves its notes, or it could not try again;
+/// `so_far` says what has happened to the rest.
+fn sign_out(keep_logins: bool, so_far: &str) -> Result<(), String> {
+    let failed = |e: String| format!("the accounts could not be signed out: {e}. {so_far}");
+    let added = if keep_logins { 0 } else { profiles::added_here().map_err(failed)? };
+    if added == 0 {
+        return Ok(());
+    }
+    let left = profiles::sign_out_added("local").map_err(failed)?;
+    if !left.is_empty() {
+        return Err(format!("still signed in: {}. {so_far} Try again, or leave them signed in with: tether uninstall --keep-logins", left.join(", ")));
+    }
+    println!("Claude accounts signed out: {added}.");
+    Ok(())
+}
+
 /// Everything Tether put on this machine. Claude Code, its sessions and its settings stay.
 fn uninstall(yes: bool, keep_logins: bool) -> Result<(), String> {
     let dir = config_dir();
@@ -639,6 +689,10 @@ fn uninstall(yes: bool, keep_logins: bool) -> Result<(), String> {
         println!("Claude accounts signed in here through Tether are signed out: {added}.");
     }
     println!("Claude Code and its sessions stay.");
+    let webkit = cfg!(target_os = "macos").then(|| Path::new(&crate::util::home()).join("Library/WebKit"));
+    if let Some(says) = of_the_window(&[webkit, dirs::data_local_dir(), dirs::data_dir()]) {
+        println!("{says}");
+    }
     if !yes {
         if !std::io::stdin().is_terminal() {
             return Err("Nothing was changed. To confirm, run: tether uninstall --yes".into());
@@ -658,6 +712,8 @@ fn uninstall(yes: bool, keep_logins: bool) -> Result<(), String> {
         drop(window);
         return uninstall_from_outside(&dir, keep_logins);
     }
+    // First of all: when it does not work, everything still runs.
+    sign_out(keep_logins, "Nothing was ended or deleted.")?;
     let lock = take_offline(&dir)?;
     let ptys = PtyManager::default();
     let ended = keeper::claim(&ptys);
@@ -668,17 +724,7 @@ fn uninstall(yes: bool, keep_logins: bool) -> Result<(), String> {
         println!("Ended {ended} terminals.");
     }
     // One may have gone through since.
-    let added = if keep_logins { 0 } else { profiles::added_here()? };
-    if added > 0 {
-        let left = profiles::sign_out_added("local")?;
-        if left.is_empty() {
-            println!("Claude accounts signed out: {added}.");
-        } else {
-            // Without its notes Tether could not try again.
-            drop(lock);
-            return Err(format!("still signed in: {}. Nothing was deleted. Try again, or leave them signed in with: tether uninstall --keep-logins", left.join(", ")));
-        }
-    }
+    sign_out(keep_logins, ENDED)?;
     // Something is left for the person to do.
     let mut by_hand = !peers.is_empty();
     if by_hand {
@@ -699,6 +745,14 @@ fn uninstall(yes: bool, keep_logins: bool) -> Result<(), String> {
         left.push(format!("{}: {e}", fsops::cache_dir().display()));
     }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    if cfg!(target_os = "macos") {
+        for link in crate::link::remove(Path::new(&crate::util::home()), &exe) {
+            match link {
+                Ok(at) => println!("The link {} is gone.", at.display()),
+                Err(e) => left.push(e),
+            }
+        }
+    }
     if cfg!(feature = "gui") {
         by_hand = true;
         println!("Now delete the app itself: {}", exe.display());
@@ -766,14 +820,15 @@ if (-not (Get-ChildItem -LiteralPath $d -Force)) {
 /// A file of ours in `keep` stays, and a folder when something is in it.
 fn delete_files(dir: &Path, keep: &[&str]) -> Vec<String> {
     let ours = |n: &str| {
-        ["config", "identity", "peers", "far-terminals", "window", "guide", "ask", "room", "rooms", "lent", "moved", "telegram", "shelf", "news", "running", "running-service", "own-settings"].iter().any(|b| n.strip_prefix(b).is_some_and(|r| r.starts_with('.')))
-            || ["online.lock", "online.txt", "online.ask", "serve.log", LOG, "autostart.txt"].contains(&n)
+        ["config", "identity", "peers", "far-terminals", "window", "guide", "ask", "room", "rooms", "lent", "moved", "telegram", "shelf", "news", "running", "running-service", "running-ssh", "running-ssh-service", "own-settings", "settings-from-afar", "drafts"].iter().any(|b| n.strip_prefix(b).is_some_and(|r| r.starts_with('.')))
+            || ["online.lock", "online.txt", "online.ask", "serve.log", LOG, "autostart.txt", "new-version.txt"].contains(&n)
             || (n.starts_with("keep-") && (n.ends_with(".sock") || n.ends_with(".json") || n.ends_with(".part")))
     };
-    let mut left = Vec::new();
+    let mut left = crate::talk::lists::delete_given(dir);
     let _ = std::fs::remove_dir_all(dir.join("update"));
-    // What sessions of a room asked through, what was on its way in a move, and what moves kept.
-    for d in [crate::lent::PLACE, crate::lent::ALONE, crate::limits::PLACE, crate::persona::PLACE, crate::room::FOLDER, "moving", "plain"] {
+    // What sessions of a room asked through, the copies from before going back, what was on its way in a move, and
+    // what moves kept.
+    for d in [crate::lent::PLACE, crate::lent::ALONE, crate::limits::PLACE, crate::persona::PLACE, crate::room::FOLDER, crate::talk::back::FOLDER, "moving", "plain"] {
         if keep.contains(&d) {
             let _ = std::fs::remove_dir(dir.join(d));
             continue;
@@ -939,15 +994,23 @@ mod tests {
     fn uninstall_deletes_only_what_tether_wrote() {
         let dir = std::env::temp_dir().join(format!("tether-uninstall-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        for f in ["config.json", "identity.key", "peers.json", "peers.tmp-7", "online.lock", "keep-1.sock", "ask.json", "room.json", "rooms.json", "rooms.damaged", "lent.json", "moved.json", "telegram.json", "telegram.sent.json", "shelf.json", "shelf.damaged", "news.json", "news.lock", crate::again::WINDOW, crate::again::SERVICE, "running.tmp-7", "own-settings.json", "own-settings.lock", "own-settings.json.bad-7", "window.lock", "uninstall.log", "notes.txt", "own-notes.json", "configs"] {
+        for f in ["config.json", "identity.key", "peers.json", "peers.tmp-7", "online.lock", "keep-1.sock", "ask.json", "room.json", "rooms.json", "rooms.damaged", "lent.json", "moved.json", "telegram.json", "telegram.sent.json", "shelf.json", "shelf.damaged", "news.json", "news.lock", crate::again::WINDOW, crate::again::SERVICE, crate::ssh_back::WINDOW, crate::ssh_back::SERVICE, "running.tmp-7", "own-settings.json", "own-settings.lock", "own-settings.json.bad-7", "settings-from-afar.json", crate::talk::left::FILE, "new-version.txt", "window.lock", "uninstall.log", "notes.txt", "own-notes.json", "configs"] {
             std::fs::write(dir.join(f), "x").unwrap();
         }
-        for d in ["lent", "alone", "limits", "persona/home", "rooms", "moving/x", "plain/y"] {
+        for d in ["lent", "alone", "limits", "persona/home", "rooms", "went-back/0", "moving/x", "plain/y"] {
             std::fs::create_dir_all(dir.join(d)).unwrap();
             std::fs::write(dir.join(d).join("ask.json"), "x").unwrap();
         }
+        // What was given to sessions, and beside it what somebody else has put there.
+        for f in ["pictures/0123456789abcdef01234567.png", "files/0123456789abcdef01234567/notes.txt", "files/of-the-person.txt"] {
+            std::fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
+            std::fs::write(dir.join(f), "x").unwrap();
+        }
         assert!(delete_files(&dir, &["plain", LOG]).is_empty());
-        assert!(dir.join("plain/y/ask.json").exists() && !dir.join("moving").exists());
+        assert!(!dir.join("pictures").exists());
+        assert_eq!(std::fs::read_dir(dir.join("files")).unwrap().map(|f| f.unwrap().file_name()).collect::<Vec<_>>(), ["of-the-person.txt"]);
+        std::fs::remove_dir_all(dir.join("files")).unwrap();
+        assert!(dir.join("plain/y/ask.json").exists() && !dir.join("moving").exists() && !dir.join("went-back").exists());
         assert!(dir.join(LOG).exists() && !dir.join("config.json").exists());
         assert!(delete_files(&dir, &[]).is_empty());
         let mut stay: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
@@ -959,6 +1022,32 @@ mod tests {
         std::fs::create_dir_all(dir.join("plain")).unwrap();
         delete_files(&dir, &["plain"]);
         assert!(!dir.exists(), "an empty one is not worth keeping");
+    }
+
+    #[test]
+    fn uninstall_names_what_the_window_kept() {
+        let dir = std::env::temp_dir().join(format!("tether-window-kept-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Two of the places are one on some systems.
+        let roots = [None, Some(dir.clone()), Some(dir.clone())];
+        assert_eq!(of_the_window(&roots), None);
+        let own = dir.join("dev.tether.app");
+        std::fs::create_dir_all(&own).unwrap();
+        let says = of_the_window(&roots).unwrap();
+        assert_eq!(says.matches(&own.display().to_string()).count(), 1, "{says}");
+        assert!(own.is_dir());
+        assert!(include_str!("../tauri.conf.json").contains(r#""identifier": "dev.tether.app""#));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Signing out can fail, without a network for one. Then nothing may have ended, or it must be said.
+    #[test]
+    fn uninstall_signs_out_before_anything_ends() {
+        let all = include_str!("cli.rs");
+        let from = &all[all.find("\nfn uninstall(").unwrap()..];
+        let steps = ["sign_out(keep_logins, \"Nothing was", "take_offline(&dir)?", "ptys.kill_all()", "sign_out(keep_logins, ENDED)", "delete_files("].map(|s| from.find(s).unwrap_or_else(|| panic!("no step {s}")));
+        assert!(steps.is_sorted(), "{steps:?}");
+        assert!(ENDED.contains("have ended") && ENDED.contains("still here"));
     }
 
     /// What the uninstaller of Windows does, with a terminal that still runs.

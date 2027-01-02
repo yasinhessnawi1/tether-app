@@ -8,7 +8,7 @@
   background: var(--bg);
   color: var(--fg);
   font-family: var(--font-ui);
-  font-size: 13px;
+  font-size: 1.3rem;
 }
 
 .term-strip {
@@ -86,13 +86,13 @@
 }
 .term-tab-badge {
   flex: 0 0 auto;
-  padding: 0 6px;
+  padding: 0 0.6rem;
   border-radius: 8px;
   background: var(--warn);
   color: var(--bg);
-  font-size: 12px;
+  font-size: 1.2rem;
   font-weight: 600;
-  line-height: 16px;
+  line-height: 1.6rem;
 }
 /* Account and machine of the one in front stand in the top bar, and of the others in their tooltip. */
 .term-tab-badge:empty,
@@ -122,7 +122,7 @@
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  font-size: 12px;
+  font-size: 1.2rem;
   color: var(--fg-faint);
 }
 
@@ -191,7 +191,7 @@
   align-items: center;
   justify-content: center;
   gap: 0.8rem;
-  padding: 16px;
+  padding: 1.6rem;
   text-align: center;
   color: var(--fg-muted);
 }
@@ -229,12 +229,12 @@
 /* over the terminal: it listens in a moment, or who brought it to the front */
 .term-line {
   position: absolute;
-  top: 8px;
+  top: 0.8rem;
   left: 50%;
   z-index: 4;
-  max-width: calc(100% - 40px);
+  max-width: calc(100% - 4rem);
   transform: translateX(-50%);
-  padding: 4px 12px;
+  padding: 0.4rem 1.2rem;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -242,7 +242,7 @@
   border-radius: 14px;
   background: var(--bg-raised);
   color: var(--fg-muted);
-  font-size: 12px;
+  font-size: 1.2rem;
   pointer-events: none;
   user-select: none;
   -webkit-user-select: none;
@@ -257,26 +257,33 @@
   pointer-events: auto;
 }
 
+.term-line.is-why {
+  width: max-content;
+  max-width: min(52rem, calc(100% - 4rem));
+  white-space: normal;
+  text-align: center;
+}
+
 /* find bar over a terminal (Cmd+F) */
 .term-find {
   position: absolute;
-  top: 6px;
-  right: 18px;
+  top: 0.6rem;
+  right: 1.8rem;
   z-index: 5;
   display: flex;
   align-items: center;
-  gap: 2px;
-  padding: 3px;
+  gap: 0.2rem;
+  padding: 0.3rem;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--bg-raised);
   font-family: var(--font-ui);
-  font-size: 12px;
+  font-size: 1.2rem;
 }
 .term-find-input {
-  width: 180px;
-  height: 22px;
-  padding: 0 6px;
+  width: 18rem;
+  height: 2.2rem;
+  padding: 0 0.6rem;
   border: 1px solid var(--edge);
   border-radius: var(--radius);
   background: var(--bg-input);
@@ -305,7 +312,7 @@
   color: var(--fg);
 }
 .term-pane-page { padding: 0; }
-.term-page { position: absolute; inset: 0; padding: 12px; color: var(--fg-muted); }
+.term-page { position: absolute; inset: 0; padding: 1.2rem; color: var(--fg-muted); }
 
 /* It calls when it stops. */
 .term-tab-sound {

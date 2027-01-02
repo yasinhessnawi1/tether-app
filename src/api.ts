@@ -1,4 +1,5 @@
 // CONTRACT FILE -- the only place the frontend talks to the Rust backend.
+import type { BackAct } from "./talk/back";
 import type { Ask } from "./notch/pure";
 import type { Pr } from "./prs/pure";
 import type { Asks, ListName } from "./talk/lists";
@@ -9,6 +10,7 @@ import type { SourceNews } from "./source/pure";
 import type { Change, Entries, Old, OwnAbout } from "./own/pure";
 import type { MenuState } from "./menubar";
 import { learnNames } from "./names";
+import { oldCopies } from "./oldcopy";
 import { IS_WINDOWS } from "./platform";
 import { invoke, Channel, convertFileSrc } from "@tauri-apps/api/core";
 
@@ -28,6 +30,13 @@ export interface Machine { id: MachineId; label: string; kind: "local" | "ssh" |
 
 /** What a machine says about itself. `direct`: the connection to it needs no relay; null for this one. */
 export interface About { os: string; arch: string; version: string; claude: boolean; direct: boolean | null; }
+
+export type CommandFound = { state: "found" | "other" | "add" | "taken"; at: string } | { state: "line"; line: string; file: string } | { state: "unknown" | "notInstalled" };
+
+/** One setting as a device shows it, which may be older or newer than this one. `to` empty: only shown, with `where` it is done. */
+export interface SettingOf { word: string; name: string; part: string; value: string; now: string; to: [word: string, text: string][]; where: string }
+export interface SettingsOf { settings: SettingOf[]; changes: { at: number; text: string }[]; note: string }
+export interface SettingDone { name: string; before: string; now: string; note: string; ask: string }
 
 export interface UpdateState { version: string; ready: string | null; /** why `ready` could not take over when it tried; without one, what became of a newer one that was taken back */ failed: string | null; focused: boolean; fullscreen: boolean; here: boolean; idleS: number; /** sessions that stand still on a question */ asks: number; }
 
@@ -139,7 +148,7 @@ export interface RoomIdea { id: number; text: string; /** the session that wrote
 
 export interface ShelfAnswer { choice: string | null; comment: string; /** the person did what was asked */ done: boolean; /** the person does not want to answer */ dropped: boolean; at: number }
 /** What a session asked and could work without for a while. */
-export type AskAnswer = { kind: "allow" } | { kind: "deny" } | { kind: "choose"; answers: Record<string, string> } | { kind: "words"; text: string } | { kind: "way"; way: string; words?: string };
+export type AskAnswer = { kind: "allow" } | { kind: "deny" } | { kind: "choose"; answers: Record<string, string> } | { kind: "words"; text: string } | { kind: "way"; way: string; words?: string } | { kind: "form"; content: Record<string, unknown> };
 
 /** Something a session tells the person by itself. All of it is its own words, but for who and where. */
 export interface NewsCard {
@@ -367,7 +376,7 @@ export interface PersonaPassed {
 }
 
 /** A message of the person, cut short. */
-export interface PersonaSaid { n: number; at: number; text: string; pasted: number; answer: string | null }
+export interface PersonaSaid { n: number; at: number; text: string; pasted: number; answer: string | null; /** what the short names in the answer stood for */ names: Record<string, string> }
 
 /** What goes when a message is forgotten, and what stays: transcripts are Claude's own files. */
 export interface PersonaGoes { notes: string[]; passed: string[]; items: string[]; closing: boolean; damaged: boolean; transcripts: string[]; in_head: boolean }
@@ -519,7 +528,7 @@ export const api = {
   fsWriteText: (machine: MachineId, path: string, text: string, expectedMtimeMs?: number, expectedSize?: number) =>
     invoke<FileStamp>("fs_write_text", { machine, path, text, expectedMtimeMs, expectedSize }),
   /** A local file to display; remote files are downloaded into a cache first (refused above `maxBytes`). */
-  fsLocalPath: (machine: MachineId, path: string, maxBytes?: number) => invoke<string>("fs_local_path", { machine, path, maxBytes }),
+  fsLocalPath: (machine: MachineId, path: string, maxBytes?: number) => invoke<{ path: string; old: number | null }>("fs_local_path", { machine, path, maxBytes }).then((f) => (oldCopies.saw(machine, path, f.old), f.path)),
   /** Stream a remote file to `dest`, a path on this Mac. */
   fsDownload: (machine: MachineId, path: string, dest: string) => invoke<void>("fs_download", { machine, path, dest }),
   /** Rejects with "NO_BROWSER" when there is nothing to print with: no web view that can (a Mac has one) and no Chromium-family browser. */
@@ -533,7 +542,8 @@ export const api = {
   sessionMove: (request: { from: MachineId; to: MachineId; session: string; transcript: string; dir: string; toDir: string; toConfig: string; project: boolean }) =>
     invoke<{ transcript: string; left: string[]; plain: boolean; replaced: number }>("session_move", { request }),
   /** What the person has not heard yet of sessions that did not come back. Each is said once. */
-  notBack: () => invoke<string[]>("not_back"),
+  /** `lines`: said once. `stands`: tabs over ssh that are not back yet, and why. */
+  notBack: () => invoke<{ lines: string[]; stands: { tab: string; note: string; why: string; asks: boolean; starts: boolean; works: boolean }[] }>("not_back"),
   /** Lays the files that the last move replaced in a new folder beside the project. Null: there are none. */
   sessionBefore: (machine: MachineId, dir: string) => invoke<Before | null>("session_before", { machine, dir }),
   switchAccount: (machine: MachineId, transcriptPath: string, toConfigDir: string) =>
@@ -581,6 +591,18 @@ export const api = {
   /** The person's yes or no to the same settings on their computers, for this one. */
   ownShare: (on: boolean) => invoke<void>("own_share", { on }),
   ownAbout: () => invoke<OwnAbout>("own_about"),
+  /** One that the backend changes, by its words in settings/table.json. `note`: what follows from it. */
+  settingsSet: (word: string, to: string) => invoke<SettingDone>("settings_set", { machine: null, word, to, sure: true }),
+  /** Those of a paired device, asked now. */
+  settingsOf: (machine: MachineId) => invoke<SettingsOf>("settings_of", { machine }),
+  /** With `ask` in the answer nothing was changed: the person has to say yes to it first, then `sure`. */
+  settingsSetOn: (machine: MachineId, word: string, to: string, sure: boolean) => invoke<SettingDone>("settings_set", { machine, word, to, sure }),
+  /** Whether the person's own terminals on this Mac find `tether`. */
+  commandLook: () => invoke<CommandFound>("command_look"),
+  /** Puts the link. For the person's click alone. */
+  commandAdd: () => invoke<CommandFound>("command_add"),
+  /** What other computers changed in the settings here, the newest last. */
+  settingsChanges: () => invoke<{ at: number; text: string }[]>("settings_changes"),
   /** What Claude remembers on this computer, per account. */
   mindMap: () => invoke<Mind[]>("mind_map"),
   /** The rooms where sessions of different accounts write to each other. Without a room it is Everyone. */
@@ -638,6 +660,11 @@ export const api = {
   /** A digit for a note on Claude's screen. First without `at`: "stands" says that one could go now. Then with the `at` it gave,
    *  once the screen was looked at again. Only for the person who has just pressed it. */
   talkDigit: (tab: string, digit: number, at?: number) => invoke<{ out: Outcome; at: number }>("talk_digit", { tab, digit, at: at ?? null }),
+  /** Claude's own dictation. "can": whether the page can use it, "on": turns it on. "hold" lasts as long as the person
+   *  speaks; meanwhile "held", "go" (let go) "quiet" (Claude writes nothing down any more) and "unsure" (its lines never said that it does) say how it goes. */
+  talkVoice: <T = boolean>(tab: string, act: "can" | "on" | "hold" | "held" | "go" | "quiet" | "unsure") => invoke<T>("talk_voice", { tab, act }),
+  /** Tether's own, on a Mac. Its words come with the event tether://dictate. Without "held" it ends after a moment. */
+  dictate: (act: "start" | "held" | "stop" | "cancel", id: number) => invoke<void>("dictate", { act, id }),
   /** Lays words at the prompt of a session; the person sends them. Rejects with the reason, and then nothing was written. */
   talkLay: (tab: string, text: string) => invoke<void>("talk_lay", { tab, text }),
   /** Reads, stops or writes to one of what runs beside a session; the last two only for the person who has just pressed.
@@ -653,6 +680,15 @@ export const api = {
   talkStop: (tab: string) => invoke<Outcome>("talk_stop", { tab }),
   /** Ends the program of a session that rests and resumes the session with what shows its text live. */
   talkRestart: (tab: string) => invoke<void>("talk_restart", { tab }),
+  /** Going back to an earlier message; all but looking only for the person who has just pressed. */
+  talkBack: (tab: string, act: BackAct) => invoke<unknown>("talk_back", { tab, act }),
+  /** A question beside the talk. Without one: its answer, or null when that has not come yet. */
+  talkBeside: (tab: string, id: string, question?: string) => invoke<unknown>("talk_beside", { tab, id, question: question ?? null }),
+  /** This session's page is what the person sees: only then the form of a tool server stands on it. */
+  talkForms: (tab: string, on: boolean) => invoke<void>("talk_forms", { tab, on }),
+  /** What was written in tabs that are gone, see talk/left.ts. */
+  talkLeft: () => invoke<unknown>("talk_left"),
+  talkLeave: (all: unknown[]) => invoke<void>("talk_leave", { all }),
   talkClose: (tab: string) => invoke<void>("talk_close", { tab }),
   /** Counts why the terminal came up, and the names of what is not known. Never words of a session. */
   talkCount: (why: string, unknown: string[]) => invoke<void>("talk_count", { why, unknown }),

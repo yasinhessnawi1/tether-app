@@ -30,7 +30,7 @@ trap 'exit 1' INT TERM
 
 # ---------------------------------------------------------------- the made-up home
 mkdir -p "$home/.local/bin" "$home/.fake-logins" "$fx/bin" "$fx/tmp" "$fx/scratch" "$fx/hand" "$out/pictures"
-cp "$bins/claude" "$home/.local/bin/claude"
+cp "$bins/claude" "$bins/persona-claude" "$home/.local/bin/"
 cp "$bins/ssh" "$bins/pbcopy" "$bins/gh" "$fx/bin/"
 main=$home/.claude studio=$home/.accountdeck/claude/claude-studio evening=$home/.accountdeck/claude/claude-evening
 for a in "$main" "$studio" "$evening"; do mkdir -p "$a/projects" "$a/sessions"; done
@@ -103,6 +103,8 @@ mark = lambda line: sha("window\n" + sha("window\nvarde\n" + line))[:32]
 flat = lambda v: json.dumps(v, separators=(",", ":"))
 os.makedirs(place + "/talks")
 open(place + "/key", "w").write("window")
+# How the stand-in for its Claude answers.
+open(place + "/mode", "w").write("grows")
 # The first answer has all that an answer can have.
 marks = """## The legend comes next
 

@@ -1,6 +1,6 @@
 // Who needs the person: one queue out of all the places that know of it. No page in here, so the rules
 // can be tested as a table.
-import { details, folder, isWritten, questionsOf, visible, waits, wants, writtenOf, type Ask } from "../notch/pure";
+import { details, folder, isForm, isWritten, messageOf, questionsOf, visible, waits, wants, writtenOf, type Ask } from "../notch/pure";
 import { quoted } from "../ui/messages-pure";
 
 /** A session of the list whose sign says that it waits, or that something broke. */
@@ -48,6 +48,7 @@ export function askText(a: Ask): string {
   if (written) return short(visible(written));
   const qs = questionsOf(a);
   if (qs) return by + short(visible(qs[0].question)) + (qs.length > 1 ? ` (and ${qs.length - 1} more)` : "");
+  if (isForm(a)) return by + visible(wants(a)) + (a.long ? "" : ": " + short(visible(messageOf(a))));
   const what = a.long || a.tool === "ExitPlanMode" || a.tool.startsWith("mcp__") ? "" : short(details(a));
   return by + visible(wants(a)) + (what && what !== "{}" ? ": " + what : "");
 }

@@ -8,6 +8,28 @@ export interface Running {
   sub: string;
 }
 
+/**
+ * The person says yes to a machine, and may still close the dialog before it is agreed: that is a no. One
+ * that is new is then removed again. `known`: it was paired before, and what was agreed then is gone.
+ */
+export async function agree<M extends { id: string; kind: string; label: string }>(
+  name: string,
+  known: boolean,
+  calls: { list(): Promise<M[]>; answer(): Promise<M[]>; remove(id: string): Promise<unknown>; open(): boolean },
+): Promise<{ all: M[]; added?: M } | { takenBack: boolean; why: string }> {
+  const had = new Set((await calls.list()).map((m) => m.id));
+  const all = await calls.answer();
+  const added = all.find((m) => !had.has(m.id)) ?? all.find((m) => m.kind === "peer" && m.label === name);
+  if (calls.open()) return { all, added };
+  if (known || !added) return { takenBack: false, why: known ? "It was paired before, and what you had just agreed counts now." : "" };
+  try {
+    await calls.remove(added.id);
+    return { takenBack: true, why: "" };
+  } catch (e) {
+    return { takenBack: false, why: e instanceof Error ? e.message : String(e) };
+  }
+}
+
 const OS: Record<string, string> = { macos: "macOS", linux: "Linux", windows: "Windows" };
 export const osName = (os: string): string => OS[os] ?? os;
 

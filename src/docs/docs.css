@@ -2,13 +2,13 @@
 .docs-lead { flex: 0 1 auto !important; max-width: 9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-muted); font-size: 1.2rem; font-weight: 600; }
 .docs-add { display: inline-flex; align-items: center; gap: 0.4rem; color: var(--fg-muted); }
 .ft-row.is-docs .ft-name { color: var(--fg); font-weight: 600; }
-.docs-page { max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.docs-form { display: flex; flex-direction: column; gap: 10px; }
-.docs-form label { display: flex; flex-direction: column; gap: 4px; }
-.docs-form-end { display: flex; justify-content: flex-end; gap: 6px; }
+.docs-page { max-width: 14rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.docs-form { display: flex; flex-direction: column; gap: 1rem; }
+.docs-form label { display: flex; flex-direction: column; gap: 0.4rem; }
+.docs-form-end { display: flex; justify-content: flex-end; gap: 0.6rem; }
 .docs-wrong { color: var(--danger); min-height: 1.2em; }
 .docs-form-other { margin-right: auto; }
-.docs-dot { display: inline-block; width: 7px; height: 7px; margin-right: 5px; border-radius: 50%; background: var(--fg-faint); }
+.docs-dot { display: inline-block; width: 0.7rem; height: 0.7rem; margin-right: 0.5rem; border-radius: 50%; background: var(--fg-faint); }
 .docs-dot.is-up { background: var(--ok); }
 .docs-dot.is-starting { background: none; border: 1.5px solid var(--fg); }
 .docs-old { color: var(--warn); }

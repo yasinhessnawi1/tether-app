@@ -31,36 +31,50 @@ pub struct News {
     pub anew: bool,
 }
 
-/// Where each line hangs, in the order they came.
+/// Where a line hangs, and what it is.
+struct Link {
+    parent: Option<String>,
+    begins: bool,
+    beside: bool,
+}
+
 #[derive(Default)]
 struct Chain {
-    parent: HashMap<String, Option<String>>,
-    /// Lines with the rows they became.
+    links: HashMap<String, Link>,
+    /// Lines with the rows they became, in the order they came.
     lines: Vec<(String, Vec<String>)>,
 }
 
 impl Chain {
     fn add(&mut self, line: &rows::Line) {
-        self.parent.insert(line.id.clone(), line.parent.clone());
+        self.links.insert(line.id.clone(), Link { parent: line.parent.clone(), begins: line.begins, beside: line.beside });
         self.lines.push((line.id.clone(), line.rows.iter().map(|r| r.id.clone()).collect()));
     }
 
-    /// The person wrote on from `parent`: what hangs below it is over. Its rows are returned and forgotten.
-    fn back_to(&mut self, parent: &str, from_earlier: bool) -> Vec<String> {
-        // It stands before what was read: all of this came after it.
-        let all = !self.parent.contains_key(parent);
-        if all && !from_earlier {
-            return Vec::new();
+    /// The person wrote on from `parent`, or the talk was taken back to it: what hangs below it is over. Its rows are returned and forgotten.
+    ///
+    /// Claude may put a note of its own first where the person went back to, and hang the message on that. So other
+    /// messages beside such notes are over too. The second: the line all of this hangs on, when it stands before what was read.
+    fn back_to(&mut self, parent: &str, from_earlier: bool) -> (Vec<String>, Option<String>) {
+        let mut notes: Vec<String> = Vec::new();
+        let mut at = Some(parent.to_string());
+        while let Some(link) = at.as_ref().and_then(|a| self.links.get(a).filter(|l| l.beside && !notes.contains(a))) {
+            notes.extend(at.take());
+            at = link.parent.clone();
+        }
+        // It stands before what was read: all of this came after it. The first line that was read hangs there anyway.
+        let first = |n: &String| self.lines.first().is_some_and(|(id, _)| id == n);
+        let unread = at.filter(|a| !self.links.contains_key(a) && !notes.last().is_some_and(first));
+        if unread.is_some() && !from_earlier {
+            return (Vec::new(), None);
         }
         let mut below: HashSet<String> = HashSet::new();
-        for (id, _) in &self.lines {
-            let up = self.parent.get(id).and_then(|p| p.as_deref());
-            if all || up.is_some_and(|p| p == parent || below.contains(p)) {
+        for (id, _) in self.lines.iter().filter(|(id, _)| !notes.contains(id)) {
+            let Some(link) = self.links.get(id) else { continue };
+            let over = |up: &str| up == parent || below.contains(up) || ((link.begins || link.beside) && self.after_notes(&notes, up));
+            if unread.is_some() || link.parent.as_deref().is_some_and(over) {
                 below.insert(id.clone());
             }
-        }
-        if below.is_empty() {
-            return Vec::new();
         }
         let mut gone = Vec::new();
         self.lines.retain_mut(|(id, rows)| {
@@ -70,8 +84,13 @@ impl Chain {
             }
             stays
         });
-        self.parent.retain(|id, _| !below.contains(id));
-        gone
+        self.links.retain(|id, _| !below.contains(id));
+        (gone, unread)
+    }
+
+    /// One of these notes hangs on `up`.
+    fn after_notes(&self, notes: &[String], up: &str) -> bool {
+        notes.iter().any(|n| self.links.get(n).is_some_and(|l| l.parent.as_deref() == Some(up)))
     }
 }
 
@@ -186,16 +205,17 @@ impl Reader {
                 self.says.mode = v["permissionMode"].as_str().map(String::from).or(self.says.mode.take());
             }
             let Some(line) = rows::line(&v, LONGEST) else { continue };
-            if self.chain.parent.contains_key(&line.id) {
+            if self.chain.links.contains_key(&line.id) {
                 continue;
             }
-            if let (true, Some(parent)) = (line.begins, &line.parent) {
-                let gone = self.chain.back_to(parent, self.start > 0);
+            if let (true, Some(parent)) = (line.begins || line.back, &line.parent) {
+                let (gone, unread) = self.chain.back_to(parent, self.start > 0);
+                self.hangs = unread.or(self.hangs.take());
                 news.rows.retain(|r| !gone.contains(&r.id));
                 news.gone.extend(gone);
             }
             if self.chain.lines.is_empty() {
-                self.hangs = line.parent.clone().filter(|_| line.begins);
+                self.hangs = line.parent.clone().filter(|_| line.begins || line.back);
             }
             self.chain.add(&line);
             let Says { model, context, mode, branch } = line.says;
@@ -245,7 +265,7 @@ impl Reader {
         let mut r = Reader { path: self.path.clone(), at: start, start, chain: Chain::default(), hangs: None, says: Says::default(), bad: 0, good: 0 };
         let mut news = r.take(&bytes);
         if let Some(parent) = &self.hangs {
-            let gone = r.chain.back_to(parent, false);
+            let (gone, _) = r.chain.back_to(parent, false);
             news.rows.retain(|x| !gone.contains(&x.id));
         }
         self.hangs = r.hangs;
@@ -253,7 +273,7 @@ impl Reader {
         // The person may go back to one of these too.
         r.chain.lines.append(&mut self.chain.lines);
         self.chain.lines = r.chain.lines;
-        self.chain.parent.extend(r.chain.parent);
+        self.chain.links.extend(r.chain.links);
         Ok(news.rows)
     }
 
@@ -355,6 +375,59 @@ mod tests {
         assert_eq!(ids(&news.rows), ["a", "b", "e", "f"]);
     }
 
+    /// Claude's own line, like the note that a talk went back, or how long an answer took.
+    fn note(id: &str, parent: &str) -> String {
+        json!({ "type": "system", "subtype": "informational", "uuid": id, "parentUuid": parent, "content": "went back" }).to_string()
+    }
+
+    #[test]
+    fn going_back_with_a_note_of_claude_before_the_message() {
+        let m = made("back-note");
+        m.put(&[person("a", None, "1"), claude("b", "a", "2"), note("n", "b"), person("c", Some("n"), "3"), claude("d", "c", "4"), note("o", "d")]);
+        let (mut r, news) = Reader::open(m.path.clone()).unwrap();
+        assert_eq!((ids(&news.rows), news.gone.len()), (vec!["a", "b", "n", "c", "d", "o"], 0));
+        // On the note after an answer, on the answer itself, and twice from the same place.
+        m.put(&[note("x", "n"), person("e", Some("x"), "3 again")]);
+        let news = r.more().unwrap();
+        assert_eq!((ids(&news.rows), news.gone), (vec!["x", "e"], vec!["c".to_string(), "d".into(), "o".into()]));
+        m.put(&[claude("f", "e", "5"), note("y", "b"), person("g", Some("y"), "2 again")]);
+        assert_eq!(r.more().unwrap().gone, ["n", "x", "e", "f"]);
+        m.put(&[note("z", "b"), note("zz", "z"), person("h", Some("zz"), "and again")]);
+        assert_eq!(r.more().unwrap().gone, ["y", "g"]);
+        let (_, news) = Reader::open(m.path.clone()).unwrap();
+        assert_eq!(ids(&news.rows), ["a", "b", "z", "zz", "h"]);
+    }
+
+    #[test]
+    fn a_talk_that_was_taken_back_is_shorter_at_once() {
+        let m = made("taken-back");
+        let back = |id: &str, parent: &str| json!({ "type": "system", "subtype": "informational", "uuid": id, "parentUuid": parent, "content": "tether-view: rewound the conversation" }).to_string();
+        m.put(&[person("a", None, "1"), claude("b", "a", "2"), note("n", "b"), person("c", Some("n"), "3"), claude("d", "c", "4")]);
+        let (mut r, _) = Reader::open(m.path.clone()).unwrap();
+        // Any other note takes nothing away.
+        m.put(&[note("o", "n")]);
+        assert_eq!(r.more().unwrap().gone.len(), 0);
+        m.put(&[back("x", "n")]);
+        let news = r.more().unwrap();
+        assert_eq!((ids(&news.rows), news.gone), (vec!["x"], vec!["c".to_string(), "d".into(), "o".into()]));
+        // The same for a page that is opened then, and the next message changes nothing of it.
+        let (mut other, news) = Reader::open(m.path.clone()).unwrap();
+        assert_eq!(ids(&news.rows), ["a", "b", "n", "x"]);
+        m.put(&[person("e", Some("x"), "3 again")]);
+        for r in [&mut r, &mut other] {
+            let news = r.more().unwrap();
+            assert_eq!((ids(&news.rows), news.gone.len()), (vec!["e"], 0));
+        }
+    }
+
+    #[test]
+    fn a_note_beside_tools_takes_none_of_them_away() {
+        let m = made("side-note");
+        m.put(&[person("a", None, "1"), tool("t1", "a", "x"), tool("t2", "t1", "y"), result("r1", "t1", "x"), note("n", "t1"), person("c", Some("n"), "next")]);
+        let (_, news) = Reader::open(m.path.clone()).unwrap();
+        assert_eq!((ids(&news.rows), news.gone.len()), (vec!["a", "t1", "t2", "r1", "n", "c"], 0));
+    }
+
     #[test]
     fn tools_that_ran_side_by_side_all_stay() {
         let m = made("side");
@@ -414,6 +487,21 @@ mod tests {
         m.put(&[person("z", Some("c3"), "other way")]);
         assert_eq!(r.more().unwrap().gone.len(), 120);
         assert_eq!(ids(&r.before().unwrap()), ["p0", "c0", "p1", "c1", "p2", "c2", "p3", "c3"]);
+
+        // The same with a note of Claude before the message.
+        std::fs::remove_file(&m.path).unwrap();
+        m.put(&all);
+        let (mut r, _) = Reader::open(m.path.clone()).unwrap();
+        m.put(&[note("n", "c3"), person("z", Some("n"), "other way")]);
+        let news = r.more().unwrap();
+        assert_eq!((ids(&news.rows), news.gone.len()), (vec!["n", "z"], 120));
+        assert_eq!(ids(&r.before().unwrap()), ["p0", "c0", "p1", "c1", "p2", "c2", "p3", "c3"]);
+
+        // And a talk that was taken back further still, for a page that is opened then.
+        m.put(&[json!({ "type": "system", "subtype": "informational", "uuid": "y", "parentUuid": "c2", "content": "tether-view: rewound the conversation" }).to_string()]);
+        let (mut r, news) = Reader::open(m.path.clone()).unwrap();
+        assert_eq!((ids(&news.rows), r.earlier()), (vec!["y"], true));
+        assert_eq!(ids(&r.before().unwrap()), ["p0", "c0", "p1", "c1", "p2", "c2"]);
     }
 
     #[test]

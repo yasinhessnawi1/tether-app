@@ -52,6 +52,7 @@ import { emit } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api } from "./api";
 import type { AppCtx } from "./ctx";
+import { folderUrl } from "./viewer/pure";
 import { claudeScreenVerdict, editorVerdict, gist, lookPart, pageVerdict, parseModes, previewVerdict, type OwnPageReport, type PreviewReport } from "./smoke-rules";
 
 interface TabsForSmoke {
@@ -287,14 +288,17 @@ export async function runSmoke(mode: string, hd: SmokeHandles): Promise<void> {
           if (!(await until(() => !!list()?.querySelector(".ses-arch-set"), 3000))) throw new Error("the archive did not show");
           const groups = Array.from(list()?.querySelectorAll(".ses-account .ses-head-count") ?? []).reduce((a, e) => a + Number(e.textContent), 0);
           if (groups !== n) throw new Error("the groups hold " + groups + " sessions, the button says " + n);
-          // one out and back in: only this run's own store changes
-          const row = list()?.querySelector<HTMLElement>(".ses-row [data-action=unarchive]");
+          // one out: only this run's own store changes. The button comes with the pointer.
+          const one = () => list()?.querySelector<HTMLElement>(".ses-row [data-action=unarchive]");
+          for (const r of one() ? [] : (list()?.querySelectorAll(".ses-row") ?? [])) r.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+          const row = one();
+          if (n && !row) throw new Error("no session in the archive has a button that takes it out");
           if (row) {
             row.click();
             const left = () => Array.from(list()?.querySelectorAll(".ses-account .ses-head-count") ?? []).reduce((a, e) => a + Number(e.textContent), 0);
             if (!(await until(() => left() === n - 1, 3000))) throw new Error("moving a session out changed nothing");
           }
-          return n + " sessions" + (row ? ", one moved out" : "");
+          return n + " sessions" + (row ? ", one moved out" : ", none to move out");
         } finally {
           // The list is drawn anew, and this line with it.
           document.querySelector<HTMLElement>(".ses-foot")?.click();
@@ -788,7 +792,7 @@ async function viewerFiles(
     await api.fsWriteText("local", need() + "/outside.svg", svg);
     await api.fsWriteText("local", dir + "-inside.svg", svg); // a sibling whose name starts like the folder's
     // The form the preview's own base URL has: one URL segment per folder.
-    const assetUrl = (p: string) => api.fileUrl("/").replace(/%2F$/i, "/") + p.split("/").map(encodeURIComponent).join("/");
+    const assetUrl = (p: string) => folderUrl(api.fileUrl("/"), p).slice(0, -1);
     const outside = assetUrl(need() + "/outside.svg");
     const sibling = assetUrl(dir + "-inside.svg");
     const page = [
@@ -1018,6 +1022,9 @@ async function viewerFiles(
     return "asked, nothing written, Reload shows the other version";
   });
 
+  const { smokeSave } = await import("./smoke-save");
+  if (scratch) await smokeSave(hd, check, need(), (path) => openInEditor(hd, path, hd.editor?.count() ?? 0));
+
   await check("not utf-8", async () => {
     // Bytes that are not UTF-8 can only come from outside the page: the shell tab writes them.
     if (!hd.shell || hd.shell.count() !== 1) throw new Skip("no shell tab to make the file with");
@@ -1182,17 +1189,31 @@ async function sessionRows(
   });
 
   await check("limit ends", async () => {
-    const left = (x: (typeof sessions)[number]) => (x.limit?.resetsAt ?? 0) - Date.now();
-    const s = sessions.find((x) => left(x) > 0 && left(x) < 45000);
-    if (!s) throw new Skip("no limit ends within 45 s");
-    const badge = () => document.querySelector('.ses-row[data-session-id="' + s.sessionId + '"] [data-action=limit]');
-    if (!badge()) throw new Error("the row does not show the limit");
-    // the list looks at the clock every 15 s, and not while the window is hidden
-    const gone = await until(() => badge() === null, left(s) + 20000);
-    if (!gone && document.visibilityState !== "visible") throw new Skip("the window is hidden");
-    if (!gone) throw new Error("the limit is over and still shown");
-    if (left(s) > 0) throw new Error("the limit went away " + Math.round(left(s) / 1000) + " s too early");
-    return "gone " + Math.round(-left(s) / 1000) + " s after its time";
+    // A made-up session stops at a limit now, for a moment. Never in a home of somebody.
+    if (!(await api.appEnv("TETHER_SMOKE_EXPECT_SESSIONS"))) throw new Skip("not a made-up home");
+    const row = (id: string) => document.querySelector<HTMLElement>('.ses-row[data-session-id="' + id + '"]');
+    const s = sessions.find((x) => !x.live && !x.limit && !x.cwdMissing && x.transcriptPath && row(x.sessionId));
+    if (!s) throw new Error("no session is on screen that could stop at a limit");
+    const badge = () => row(s.sessionId)?.querySelector("[data-action=limit]") ?? null;
+    const was = (await api.fsReadText("local", s.transcriptPath)).text;
+    const ends = (Math.ceil(Date.now() / 1000) + 14) * 1000;
+    const stopped = { type: "assistant", error: "rate_limit", isApiErrorMessage: true, isSidechain: false, timestamp: new Date().toISOString(), quotaLimits: { status: "rejected", resetsAt: ends / 1000, rateLimitType: "five_hour" }, message: { model: "<synthetic>", content: [{ type: "text", text: "You've hit your 5-hour limit" }] } };
+    try {
+      await api.fsWriteText("local", s.transcriptPath, was + JSON.stringify(stopped) + "\n");
+      hd.ctx.emit("sessions-changed", null);
+      if (!(await until(() => badge() !== null, ends - Date.now() - 1000))) throw new Error("the row does not show the limit");
+      // the list looks at the clock every 15 s, and not while the window is hidden
+      let at = 0;
+      const gone = await until(() => badge() === null && !!(at = Date.now()), ends - Date.now() + 20000);
+      if (!gone && document.visibilityState !== "visible") throw new Skip("the window is hidden");
+      if (!gone) throw new Error("the limit is over and still shown");
+      if (!row(s.sessionId)) throw new Error("the whole row went");
+      if (at < ends) throw new Error("the limit went away " + Math.round((ends - at) / 1000) + " s too early");
+      return "gone " + Math.round((at - ends) / 1000) + " s after its time";
+    } finally {
+      await api.fsWriteText("local", s.transcriptPath, was);
+      hd.ctx.emit("sessions-changed", null);
+    }
   });
 
   await check("live elsewhere", async () => {

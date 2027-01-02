@@ -101,12 +101,18 @@ jobs:
           CARGO_HOME=$HOME/.cargo RUSTUP_HOME=$HOME/.rustup HOME=/tmp/h SHELL=/bin/sh cargo test --locked --no-default-features --features memory --lib
           CARGO_HOME=$HOME/.cargo RUSTUP_HOME=$HOME/.rustup HOME=/tmp/h SHELL=/bin/sh cargo test --locked --no-default-features --features memory --lib -- --ignored --exact --nocapture fsops::tests::remote_list_of_2000_files_is_quick
           CARGO_HOME=$HOME/.cargo RUSTUP_HOME=$HOME/.rustup HOME=/tmp/h SHELL=/bin/sh cargo test --locked --no-default-features --features memory --lib -- --ignored --exact moving::tests::a_move_that_breaks_off_changes_nothing_and_can_be_repeated moving::tests::a_plain_move_that_breaks_off_changes_nothing_and_can_be_repeated
-          CARGO_HOME=$HOME/.cargo RUSTUP_HOME=$HOME/.rustup HOME=/tmp/h SHELL=/bin/sh cargo test --locked --no-default-features --features memory --test persona --test limit
-      - name: A released 0.24.1 on the other side of a real relay
+          CARGO_HOME=$HOME/.cargo RUSTUP_HOME=$HOME/.rustup HOME=/tmp/h SHELL=/bin/sh TETHER_PICTURES=/tmp/h cargo test --locked --no-default-features --features memory --test persona --test limit --test settings
+      - uses: actions/upload-artifact@v5
+        if: ${{ !cancelled() }}
+        with:
+          name: lists-linux
+          path: /tmp/h/*.ansi
+          retention-days: 7
+      - name: A released 0.26.0 on the other side of a real relay
         working-directory: .
         run: |
-          curl -fsSLo /tmp/v0241 https://github.com/${{ github.repository_owner }}/tether-releases/releases/download/v0.24.1/tether-linux-x64
-          sh scripts/old-far-side.sh /tmp/v0241
+          curl -fsSLo /tmp/v0260 https://github.com/${{ github.repository_owner }}/tether-releases/releases/download/v0.26.0/tether-linux-x64
+          sh scripts/old-far-side.sh /tmp/v0260
 
   # What no stand-in can show: whether the real, unmodified Claude Code gets on with a hidden terminal.
   # No account, a made-up key, and no way to Anthropic once it is installed.
@@ -146,7 +152,7 @@ jobs:
         run: |
           claude=$(ls "$HOME"/.local/bin/claude* | head -1)
           [ "$RUNNER_OS" != Windows ] || claude=$(cygpath -w "$claude")
-          TETHER_REAL_CLAUDE=$claude cargo test --locked --no-default-features --features memory --test persona_real --test guard_real --test counting_real --test view_real --test hears_real --test rooms_real --no-fail-fast -- --nocapture
+          TETHER_REAL_CLAUDE=$claude cargo test --locked --no-default-features --features memory --test persona_real --test guard_real --test counting_real --test view_real --test forms_real --test back_real --test hears_real --test rooms_real --no-fail-fast -- --nocapture
 
   # Types, tests and build of the page.
   page:
@@ -276,7 +282,7 @@ jobs:
         working-directory: .
         run: npm install -g "pnpm@10"; pnpm install --frozen-lockfile; pnpm test; pnpm build
       - name: Tests
-        run: cargo test --locked --no-default-features --features memory --lib --test limit --no-fail-fast --message-format short
+        run: cargo test --locked --no-default-features --features memory --lib --test limit --test settings --no-fail-fast --message-format short
       - name: Installer
         if: ${{ !cancelled() }}
         working-directory: .
@@ -545,6 +551,11 @@ jobs:
         if: ${{ !cancelled() }}
         working-directory: .
         run: ./scripts/windows-app-smoke.ps1
+      # The job above has the program without a window, and that one has few settings.
+      - name: All settings in a terminal
+        timeout-minutes: 20
+        if: ${{ !cancelled() }}
+        run: $env:TETHER_PICTURES = "C:/t"; cargo test --locked --test settings
       - name: A web page in a tab
         timeout-minutes: 8
         if: ${{ !cancelled() }}
@@ -554,7 +565,9 @@ jobs:
         if: ${{ !cancelled() }}
         with:
           name: windows-live
-          path: C:/t/*.png
+          path: |
+            C:/t/*.png
+            C:/t/*.ansi
           retention-days: 7
 
   # The full check and the app, away from the owner's Mac: a release build needs more memory
@@ -574,7 +587,13 @@ jobs:
       - run: rustup toolchain install 1.91 --profile minimal && rustup default 1.91
       - run: npm install -g "pnpm@10" && pnpm install --frozen-lockfile
       - run: cargo fetch --locked --manifest-path src-tauri/Cargo.toml
-      - run: sh scripts/check.sh
+      - run: mkdir lists && TETHER_PICTURES=$PWD/lists sh scripts/check.sh
+      - uses: actions/upload-artifact@v5
+        if: ${{ !cancelled() }}
+        with:
+          name: lists-mac
+          path: lists
+          retention-days: 7
       # Printing with the Mac's web view. A person looks at the PDF: a wrong margin or a lost colour is no error.
       - run: cargo run --locked --manifest-path src-tauri/Cargo.toml --example print -- "$PWD/print-trial.pdf"
       - uses: actions/upload-artifact@v5

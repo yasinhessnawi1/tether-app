@@ -4,6 +4,8 @@
 fn main() {
     #[cfg(windows)]
     tether_lib::os::keep_handles();
+    #[cfg(unix)]
+    tether_lib::link::through();
     let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
     // A Claude Code from before May 2026 knows no arguments of a hook. It asks in its terminal, and
     // starts no second Tether.

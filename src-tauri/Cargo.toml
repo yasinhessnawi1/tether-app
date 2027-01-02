@@ -1,6 +1,6 @@
 [package]
 name = "tether"
-version = "0.24.1"
+version = "0.26.0"
 description = "Every Claude Code session, on every account and machine, in one window"
 license = "MIT"
 edition = "2021"
@@ -66,6 +66,11 @@ harness = false
 [[test]]
 name = "limit"
 path = "tests/limit.rs"
+harness = false
+
+[[test]]
+name = "settings"
+path = "tests/settings.rs"
 harness = false
 
 [profile.dev]

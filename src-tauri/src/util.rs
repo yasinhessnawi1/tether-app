@@ -47,6 +47,14 @@ fn find_on_path(name: &str, path: &str) -> Option<String> {
         .map(|p| p.text())
 }
 
+/// For the system's own quit question, where no page is there to say it.
+#[cfg(any(feature = "gui", test))]
+pub fn told_if_not_kept(kept: Result<(), String>, tell: impl FnOnce(String)) {
+    if let Err(e) = kept {
+        tell(format!("The sessions could not be kept running, so Tether did not quit. Nothing has ended.\n\n{e}"));
+    }
+}
+
 /// The shell a terminal tab runs, and its argument.
 pub fn shell(env: &[(String, String)]) -> (String, &'static str) {
     if cfg!(windows) {
@@ -157,6 +165,17 @@ pub fn has_claude() -> bool {
     Path::new(&claude_bin()).is_file()
 }
 
+/// Writes a program for a test. A process that another test starts at that moment would hold the file open for
+/// writing, and until it runs nobody can start the program ("Text file busy"). So another process writes it.
+#[cfg(all(test, unix))]
+pub fn write_program(path: &Path, text: &str) {
+    let draft = path.with_extension("draft");
+    std::fs::write(&draft, text).unwrap();
+    std::fs::set_permissions(&draft, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    assert!(Command::new("/bin/cp").arg("-p").arg(&draft).arg(path).status().unwrap().success());
+    std::fs::remove_file(&draft).unwrap();
+}
+
 const ENV_MARKER: &str = "\n@@TETHER_ENV\n";
 
 /// Reads `env -0` output that follows the marker. Start-up files may print
@@ -186,7 +205,28 @@ pub fn parse_login_env(out: &[u8]) -> Option<Env> {
 /// (nvm and similar tools are set up in the interactive start-up file).
 #[cfg(unix)]
 fn capture_login_env() -> Option<Env> {
-    let mut cmd = Command::new(login_shell(std::env::var("SHELL").ok().as_deref()));
+    login_env_from(&login_shell(std::env::var("SHELL").ok().as_deref()), None)
+}
+
+/// The person's shell, and where it looks for programs in a terminal that is not one of Tether's. Asked anew.
+#[cfg(all(unix, any(feature = "gui", test)))]
+pub fn own_path() -> Option<(String, String)> {
+    let shell = login_shell(std::env::var("SHELL").ok().as_deref());
+    // As the system starts it: what this app has in its PATH may come from a terminal of Tether.
+    let env = login_env_from(&shell, Some("/usr/bin:/bin:/usr/sbin:/sbin"))?;
+    let path = get(&env, "PATH")?.to_string();
+    Some((shell, path))
+}
+
+#[cfg(all(windows, feature = "gui"))]
+pub fn own_path() -> Option<(String, String)> {
+    None
+}
+
+#[cfg(unix)]
+fn login_env_from(shell: &str, path: Option<&str>) -> Option<Env> {
+    let mut cmd = Command::new(shell);
+    cmd.envs(path.map(|p| ("PATH", p)));
     cmd.args(["-l", "-i", "-c", "printf '\\n@@TETHER_ENV\\n'; /usr/bin/env -0"]);
     cmd.current_dir(home());
     // Without a controlling terminal the interactive shell cannot stop itself, or the app, by
@@ -244,6 +284,18 @@ fn fallback_env(own: Env, home: &str) -> Env {
     env
 }
 
+/// The app of a Mac puts no `tether` in the terminal, so its own terminals find it beside the app: last, after
+/// whatever else has the name.
+fn with_tether(mut env: Env) -> Env {
+    let beside = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.to_str()?.to_string()));
+    if let Some(dir) = beside.filter(|d| cfg!(target_os = "macos") && d.ends_with(".app/Contents/MacOS")) {
+        let path = merge_path(get(&env, "PATH").unwrap_or(""), &dir);
+        env.retain(|(k, _)| k != "PATH");
+        env.push(("PATH".into(), path));
+    }
+    env
+}
+
 /// What children start from: the login shell's environment, read once. Started
 /// from Finder the app itself has launchd's environment, without the user's
 /// PATH and exports, so hooks and MCP servers would not find their tools.
@@ -251,7 +303,7 @@ fn child_env_source() -> &'static Env {
     static ENV: OnceLock<Env> = OnceLock::new();
     ENV.get_or_init(|| {
         let own: Env = std::env::vars().collect();
-        match capture_login_env() {
+        with_tether(match capture_login_env() {
             Some(captured) => {
                 LOGIN_ENV_CAPTURED.store(true, Ordering::Relaxed);
                 login_env_for(captured, &own)
@@ -261,7 +313,7 @@ fn child_env_source() -> &'static Env {
                 eprintln!("environment: the login shell gave no environment within 5 s; tabs get the app's own plus the usual tool folders");
                 fallback_env(own, &home())
             }
-        }
+        })
     })
 }
 
@@ -374,6 +426,51 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn when_the_terminals_are_not_kept_somebody_hears_it() {
+        told_if_not_kept(Ok(()), |_| panic!("nothing to say"));
+        let mut heard = String::new();
+        told_if_not_kept(Err("no room on the disk".into()), |why| heard = why);
+        assert!(heard.contains("Nothing has ended") && heard.contains("no room on the disk"), "{heard}");
+        // The question itself needs a window, so this much is read from its text.
+        let app = include_str!("app.rs");
+        let asked = &app[app.find("quit_answer(&answer)").unwrap()..];
+        assert!(asked[..asked.find("None => {}").unwrap()].contains(".show(|_| {})"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_was_just_written_can_be_started_while_others_start() {
+        let dir = temp_dir("written");
+        let done = std::sync::atomic::AtomicBool::new(false);
+        struct Ends<'a>(&'a std::sync::atomic::AtomicBool);
+        impl Drop for Ends<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+        std::thread::scope(|s| {
+            // Also when this one panics, or the others would never end.
+            let ends = Ends(&done);
+            for _ in 0..4 {
+                s.spawn(|| {
+                    while !done.load(Ordering::Relaxed) {
+                        let _ = Command::new("/usr/bin/true").status();
+                    }
+                });
+            }
+            let all = (0..60).map(|n| {
+                let program = dir.join(n.to_string());
+                write_program(&program, "#!/bin/sh\n");
+                Command::new(&program).status()
+            });
+            let failed = all.filter(|r| r.is_err()).count();
+            drop(ends);
+            assert_eq!(failed, 0);
+        });
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     fn make_exe(path: &Path) {
@@ -588,6 +685,16 @@ mod tests {
         assert_eq!(behind_script(cmd.text()), cmd.text());
         assert_eq!(behind_script("/x/claude".into()), "/x/claude");
         std::fs::remove_dir_all(&npm).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn where_a_terminal_of_the_person_looks_is_not_where_this_program_does() {
+        let env = login_env_from("/bin/sh", Some("/usr/bin:/bin:/made-up")).unwrap();
+        let path = get(&env, "PATH").unwrap();
+        let own = std::env::var("PATH").unwrap();
+        assert!(path.contains("/bin") && !path.contains("target/debug"), "{path}, this one: {own}");
+        assert!(own_path().is_some_and(|(shell, path)| shell.starts_with('/') && !path.is_empty()));
     }
 
     #[cfg(windows)]

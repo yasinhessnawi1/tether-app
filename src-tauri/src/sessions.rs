@@ -474,7 +474,7 @@ fn limit_of(buf: &[u8]) -> Option<LimitHit> {
 
 /// The last answer of the main thread broke off because Claude's service could not be reached or
 /// failed. Limits and sign-ins have names of their own and are not meant.
-fn broke_off(buf: &[u8]) -> bool {
+pub(crate) fn broke_off(buf: &[u8]) -> bool {
     let mut end = buf.len();
     while let Some(p) = rfind(&buf[..end], br#""type":"assistant""#) {
         let ls = buf[..p].iter().rposition(|&b| b == b'\n').map_or(0, |x| x + 1);
@@ -496,7 +496,12 @@ pub(crate) fn cut_off(session_id: &str) -> bool {
 /// The limit a session here is stopped at: when it met it, and when it ends or ended if that was
 /// said. In milliseconds.
 pub fn stopped(session_id: &str) -> Option<(u64, Option<u64>)> {
-    let hit = limit_of(&tail_of(session_id).ok()?)?;
+    limit_in(&tail_of(session_id).ok()?)
+}
+
+/// The same from the end of a transcript.
+pub(crate) fn limit_in(buf: &[u8]) -> Option<(u64, Option<u64>)> {
+    let hit = limit_of(buf)?;
     Some((hit.hit_at_ms, hit.resets_at_ms))
 }
 

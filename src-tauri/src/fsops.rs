@@ -238,7 +238,7 @@ pub fn fs_home_impl(machine: &str) -> Result<String, String> {
 
 /// One line per entry: kind, size, then the name as the rest of the line, so a
 /// tab in a name survives. `max` entries at most; the stat flavour is chosen once.
-/// The sizes come as lines of their own (`s`), 200 at a time: a program for each
+/// The sizes and times come as lines of their own (`s`), 200 at a time: a program for each
 /// file took seconds in a large folder.
 fn remote_list_script(path: &str, max: usize) -> String {
     format!(
@@ -246,8 +246,8 @@ fn remote_list_script(path: &str, max: usize) -> String {
             "d={}; lim={}; ",
             "[ -d \"$d\" ] || {{ echo \"not a directory: $d\" >&2; exit 1; }}; ",
             "T=$(printf '\\t'); ",
-            "if stat -L -c %s / >/dev/null 2>&1; then so=-c; sf=\"s$T%s$T%n\"; ",
-            "elif stat -L -f %z / >/dev/null 2>&1; then so=-f; sf=\"s$T%z$T%N\"; else so=; fi; ",
+            "if stat -L -c %s / >/dev/null 2>&1; then so=-c; sf=\"s$T%s$T%Y$T%n\"; ",
+            "elif stat -L -f %z / >/dev/null 2>&1; then so=-f; sf=\"s$T%z$T%m$T%N\"; else so=; fi; ",
             "NL=$(printf '\\nx'); NL=${{NL%x}}; i=0; set --; ",
             "printf '@@TETHER\\n'; printf 'p\\t%s\\n' \"$d\"; ",
             "for f in \"$d\"/* \"$d\"/.[!.]* \"$d\"/..?*; do ",
@@ -285,12 +285,14 @@ fn parse_remote_list(out: &[u8], path: &str) -> Result<Vec<DirEntry>, String> {
                     dir = rest.to_string();
                 }
             }
-            // The size of a file that was named before, by its whole path.
+            // The size and the time of a file that was named before, by its whole path.
             "s" => {
                 let size = parts.next().and_then(|s| s.trim().parse::<u64>().ok());
-                let name = parts.next().and_then(|p| p.rsplit('/').next()).unwrap_or("");
+                let (time, path) = parts.next().and_then(|p| p.split_once('\t')).unwrap_or_default();
+                let name = path.rsplit('/').next().unwrap_or("");
                 if let (Some(size), Some(i)) = (size, place.get(name)) {
                     entries[*i].size = size;
+                    entries[*i].mtime = time.trim().parse::<u64>().unwrap_or(0) * 1000;
                 }
             }
             kind @ ("d" | "f") => {
@@ -1093,6 +1095,14 @@ fn too_large(size: u64, cap: u64) -> String {
     )
 }
 
+/// Where a file can be read on this machine. `old`: the machine it is from did not answer, and this is
+/// the copy fetched last, of the state that was written then.
+#[derive(Debug, PartialEq, serde::Serialize)]
+pub struct LocalFile {
+    pub path: String,
+    pub old: Option<u64>,
+}
+
 /// The cached copy at `dest`, downloaded only when it is not the file `probe`
 /// describes. One probe per call; one fetch per change of the remote file.
 fn local_copy_with(
@@ -1100,7 +1110,7 @@ fn local_copy_with(
     max_bytes: Option<u64>,
     probe: impl FnOnce() -> Result<FileStamp, String>,
     fetch: impl FnOnce(FileStamp) -> Result<(), String>,
-) -> Result<String, String> {
+) -> Result<LocalFile, String> {
     let cap = max_bytes
         .filter(|m| *m > 0)
         .map_or(MAX_DOWNLOAD_BYTES, |m| m.min(MAX_DOWNLOAD_BYTES));
@@ -1115,7 +1125,7 @@ fn local_copy_with(
         // The host cannot be reached: an older copy is better than nothing.
         Err(e) => {
             return match cached {
-                Some(m) if m.len() <= cap => Ok(dest.text()),
+                Some(m) if m.len() <= cap => Ok(LocalFile { path: dest.text(), old: Some(mtime_ms_of(&m)) }),
                 _ => Err(e),
             }
         }
@@ -1129,7 +1139,7 @@ fn local_copy_with(
     if !current {
         fetch(remote)?;
     }
-    Ok(dest.text())
+    Ok(LocalFile { path: dest.text(), old: None })
 }
 
 /// A path on this Mac for the file: the file itself when local, otherwise a cached
@@ -1140,11 +1150,15 @@ pub fn fs_local_path_max(
     path: &str,
     max_bytes: Option<u64>,
 ) -> Result<String, String> {
+    local_file(machine, path, max_bytes).map(|f| f.path)
+}
+
+fn local_file(machine: &str, path: &str, max_bytes: Option<u64>) -> Result<LocalFile, String> {
     if ssh::is_local(machine) {
         let p = util::expand_tilde(path);
         // `max_bytes` bounds a download; a local file costs nothing to point at.
         return if Path::new(&p).exists() {
-            Ok(p)
+            Ok(LocalFile { path: p, old: None })
         } else {
             Err(format!("{p}: no such file"))
         };
@@ -1324,8 +1338,8 @@ pub async fn fs_local_path(
     machine: String,
     path: String,
     max_bytes: Option<f64>,
-) -> Result<String, String> {
-    blocking(move || fs_local_path_max(&machine, &path, js_u64(max_bytes))).await
+) -> Result<LocalFile, String> {
+    blocking(move || local_file(&machine, &path, js_u64(max_bytes))).await
 }
 
 #[cfg_attr(feature = "gui", tauri::command)]
@@ -1923,7 +1937,9 @@ mod tests {
         for shell in shells() {
             let t = Tmp::new("rlist");
             t.put("plain.txt", b"12345");
+            set_mtime(&t.s("plain.txt"), 1_700_000_000);
             t.put("tab\there.txt", b"123");
+            set_mtime(&t.s("tab\there.txt"), 1_600_000_000);
             t.put("new\nline.txt", b"1");
             t.put("..foo", b"12");
             t.put(".hidden", b"1");
@@ -1958,6 +1974,7 @@ mod tests {
                 "{shell}"
             );
             assert_eq!(entries[6].path, format!("{dir}/tab\there.txt"));
+            assert_eq!((entries[4].mtime, entries[6].mtime), (1_700_000_000_000, 1_600_000_000_000), "{shell}");
 
             let (_, out, _) = run(shell, &remote_list_script(&dir, 3), b"");
             assert_eq!(parse_remote_list(&out, &dir).unwrap().len(), 3, "{shell}");
@@ -2489,7 +2506,7 @@ mod tests {
         };
 
         let first = open(None).unwrap();
-        assert_eq!(first, dest.text());
+        assert_eq!(first, LocalFile { path: dest.text(), old: None });
         assert_eq!(std::fs::read(&dest).unwrap(), b"picture one");
         open(None).unwrap();
         open(Some(1024)).unwrap();
@@ -2533,7 +2550,7 @@ mod tests {
         std::fs::write(&dest, b"cached").unwrap();
         assert_eq!(
             local_copy_with(&dest, None, unreachable, never).unwrap(),
-            dest.text()
+            LocalFile { path: dest.text(), old: Some(mtime_ms_of(&std::fs::metadata(&dest).unwrap())) }
         );
         // The caller's size limit holds for the cached copy too.
         assert!(local_copy_with(&dest, Some(3), unreachable, never).is_err());

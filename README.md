@@ -4,7 +4,7 @@ One light window for all your Claude Code sessions: every account, every compute
 terminals, files and pages.
 
 - **Every session in one list**, by account or project, across all your Claude accounts and computers. A click opens it in a real terminal, with the right account and folder.
-- **A session as a page**, if you like that better than a terminal: right-click its tab or its row, "Show as page". What was said, the work folded to one line, questions as cards and a box to write in, for sessions that run already too, and for those on your paired computers. The terminal stays behind it, one key away (`⌘J`, elsewhere `Ctrl+Shift+J`).
+- **A session as a page**, if you like that better than a terminal: right-click its tab or its row, "Show as page". What was said, the work folded to one line, questions as cards, what was changed by file and line, and a box to write in, for sessions that run already too, and for those on your paired computers. The terminal stays behind it, one key away (`⌘J`, elsewhere `Ctrl+Shift+J`).
 - **Sessions outlive the window.** Quit or update Tether, and they run on.
 - **Your other computers and servers**: pair them with a code, and their sessions open like your own.
 - **Files beside the session**: Markdown (also saved as a PDF), code, tables, notebooks, JSON, pictures, sound, film, PDF, and the text of Word files. Nothing in a file runs or loads from the web before you say so.
@@ -131,6 +131,10 @@ Then `tether pair` shows a code for "Add a machine" in Tether on your own comput
 The two may be on different networks. Both networks must allow HTTPS to `dns.iroh.link` and `*.relay.n0.iroh.link`;
 some company networks block these, and then only their IT can allow it.
 
+`tether settings` shows and changes the settings in a terminal, with `--on <device>` those of a paired computer or
+server; `tether settings updates when-i-say` keeps a server at its version until `tether update`. On a Mac the command
+is there in the terminals of Tether; Settings, About, adds it to your own. What gives rights is only shown, and a Claude session changes nothing with it.
+
 Where a pairing or a connection does not work, `tether check` in a terminal, or "Check the Connections" in
 the menu Devices, goes through it step by step: this Tether, the two servers, and each paired machine. It says what works,
 what does not and what you can do. Its text holds no keys, codes or addresses, only the names of your machines, so you can send it on.
@@ -152,7 +156,8 @@ the terminals that Tether runs, tells the paired machines, and deletes Tether an
 A newer version installed over an older one keeps everything.
 
 Linux, and the version without a window: `tether uninstall`. It asks first, also signs out the accounts you signed in
-through Tether (`--keep-logins` leaves them), and deletes what moves replaced.
+through Tether (`--keep-logins` leaves them), and deletes what moves replaced. What Tether's window kept, such as drafts
+and sign-ins on web pages, stays: it says where.
 
 ## Build
 

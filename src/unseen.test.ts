@@ -38,5 +38,6 @@ describe("the list in Rust", () => {
       if ((visible(c) !== c) !== there.has(n)) other.push(n.toString(16));
     }
     expect(other).toEqual([]);
-  });
+    // Every character there is: on a busy computer that takes longer than the usual 5 seconds.
+  }, 30_000);
 });

@@ -1,5 +1,6 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { ranThere, asksOf, skillsOf, staysFor, asText, atOnce, changes, commandsOf, files, findSaid, gaveOf, isForeign, isLong, mention, modeName, nearest, nowOf, ownWay, findOffers, pick, pluginsOf, rulesOf, saidOf, saysOf, serversOf, settingsOf, signs, tasksOf, tokens, useOf, wordAt } from "./lists";
+import { ranThere, asksOf, skillsOf, staysFor, asText, atOnce, changes, commandsOf, files, findSaid, gaveOf, isForeign, isLong, mayWalk, mention, modeName, nearest, nowOf, ownWay, findOffers, pick, pluginsOf, rulesOf, saidOf, saysOf, serversOf, settingsOf, signs, tasksOf, tokens, useOf, wordAt, wordsOf } from "./lists";
 import type { Row } from "./pure";
 
 const RLO = String.fromCodePoint(0x202e);
@@ -34,6 +35,9 @@ describe("commands", () => {
     expect(ownWay("/model opus")).toBeNull();
     expect(ownWay("/compact")).toBeNull();
     expect(ownWay("Hello")).toBeNull();
+    // Its question goes along to the page's own sheet.
+    expect([ownWay("/btw"), ownWay("/btw what was it?\nAnd why?")]).toEqual(["beside", "beside"]);
+    expect([wordsOf("/btw  what was it?\nAnd why? "), wordsOf("/btw"), wordsOf("no command")]).toEqual(["what was it?\nAnd why?", "", ""]);
     expect(ownWay("/team:review")).toBeNull();
   });
   it("says which one is none of Claude's own, and which runs while it works", () => {
@@ -161,9 +165,8 @@ describe("what the person ran in the terminal", () => {
 
 describe("what stays in the terminal", () => {
   it("says why, an alias as the one it stands for", () => {
-    expect([ownWay("/login"), ownWay("/login now"), ownWay("/undo")]).toEqual(["stay", null, "stay"]);
+    expect([ownWay("/login"), ownWay("/login now"), ownWay("/undo"), ownWay("/rewind"), ownWay("/diff")]).toEqual(["stay", null, "back", "back", "diff"]);
     expect(staysFor("/login")).toMatch(/account/);
-    expect(staysFor("/undo")).toBe(staysFor("/rewind"));
     expect(staysFor("/tags")).toMatch(/only in its terminal/);
   });
   it("lists what was added", () => {
@@ -214,4 +217,12 @@ describe("what runs beside a session", () => {
   it("has a panel for /tasks and /bashes", () => {
     expect([ownWay("/tasks"), ownWay("/bashes")]).toEqual(["work", "work"]);
   });
+});
+
+it("going through what was said before never takes the place of what was written", () => {
+  const past = [{ text: "newest", at: 2, folder: "/w" }, { text: "hid\u202Eden", at: 1, folder: "/w" }];
+  expect([mayWalk("", past, -1), mayWalk("newest", past, 0), mayWalk("hid<U+202E>den", past, 1)]).toEqual([true, true, true]);
+  // Written while the list was fetched, and added to one that was shown.
+  expect([mayWalk("ne", past, -1), mayWalk("newest and more", past, 0), mayWalk("newest", past, 1)]).toEqual([false, false, false]);
+  expect(readFileSync("src/talk/box.ts", "utf8")).toMatch(/await this\.hands\.history\(\)[^\n]*\n[^\n]*\n\s*if \(!this\.el\.isConnected \|\| !mayWalk\(/);
 });

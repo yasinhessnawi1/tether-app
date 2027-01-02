@@ -33,8 +33,13 @@ def words(content):
 
 
 def last(body):
-    m = body["messages"][-1]
-    return m["content"] if isinstance(m["content"], str) else "\n".join(words(m["content"]))
+    """All that was said since the last answer: Claude Code may put a note of its own behind the prompt."""
+    said = []
+    for m in reversed(body["messages"]):
+        if m["role"] == "assistant":
+            break
+        said.insert(0, m["content"] if isinstance(m["content"], str) else "\n".join(words(m["content"])))
+    return "\n".join(said)
 
 
 def tether(body, new, names):
@@ -133,6 +138,9 @@ def answer(body):
         return dict(type="tool_use", id="toolu_step%06d" % next(ids), name=name, input=given)
     if steps:
         return dict(type="text", text="All of them are done.")
+    if "Use this: {" in text and not any(b["type"] == "tool_result" for b in new):
+        what = json.JSONDecoder().raw_decode(text.split("Use this: ", 1)[1])[0]
+        return dict(type="tool_use", id="toolu_this%06d" % next(ids), name=what["name"], input=what["input"])
     if "make the file" in text and shell:
         make = "touch" if shell == "Bash" else "New-Item"
         return dict(type="tool_use", id="toolu_scripted0002", name=shell, input={"command": make + " made-by-the-model", "description": "Make it"})
@@ -140,6 +148,9 @@ def answer(body):
         return dict(type="tool_use", id="toolu_beside%06d" % next(ids), name=shell, input={"command": "echo it-has-begun; sleep 600", "description": "Waits long", "run_in_background": True})
     if "start a slow agent" in text and "Agent" in names:
         return dict(type="tool_use", id="toolu_beside%06d" % next(ids), name="Agent", input={"description": "Speaks slowly", "prompt": "Speak word by word", "subagent_type": "general-purpose", "run_in_background": True})
+    for tool in ("form", "address"):
+        if "Ask me with the " + tool in text and "mcp__garden__" + tool in names and not any(b["type"] == "tool_result" for b in new):
+            return dict(type="tool_use", id="toolu_garden%06d" % next(ids), name="mcp__garden__" + tool, input={})
     if "who speaks" in text:
         said = [l.strip() for l in text.split("\n") if l.strip().startswith(("speaker:", "[pasted ", "[end of pasted ")) or "pasted_content" in l]
         return dict(type="text", text="\n".join(["marked: %s" % ("<pasted_content" in text)] + said))

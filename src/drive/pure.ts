@@ -34,6 +34,34 @@ export function byName<T extends { name: string }>(all: readonly T[], name: stri
 /** What `look` says of "Needs you": how many there are, and what the session that looks asks itself. Never what others ask. */
 export const waitText = (n: number, own: string | null): string => (n === 1 ? "1 session needs" : n + " sessions need") + " the person." + (own ? " You ask: " + own : "");
 
+/**
+ * How long the session still listens. It hears after 170 s that time is up (drive.rs) and looks for
+ * itself what was done: nothing may be done after that. Less here, for the way between machines.
+ */
+export const HEARD_MS = 160_000;
+export const left = (since: number, now: number): number => Math.max(0, since + HEARD_MS - now);
+
+/** Does steps in order until one fails or time is up. `run` gives what the session is told; `wrong` words what it threw. */
+export async function doSteps(steps: readonly unknown[], since: number, clock: () => number, run: (s: unknown) => Promise<string>, wrong: (e: unknown) => string): Promise<{ out: string[]; wrong: boolean }> {
+  const out: string[] = [];
+  for (const [i, s] of steps.entries()) {
+    const head = steps.length > 1 ? `${i + 1}. ` : "";
+    const rest = steps.length - i - 1;
+    const after = rest ? ` The ${rest === 1 ? "step" : rest + " steps"} after this ${rest === 1 ? "was" : "were"} not done.` : "";
+    if (!left(since, clock())) return { out: [...out, head + LATE + after], wrong: true };
+    try {
+      out.push(head + (await run(s)));
+    } catch (e) {
+      return { out: [...out, head + wrong(e) + after], wrong: true };
+    }
+  }
+  return { out, wrong: false };
+}
+export const LATE = "Time was up, so it was not done.";
+
+/** In the place of the cards in the tab Questions. */
+export const CARDS_TEXT = "What sessions ask is the person's alone. Your own questions: shelf_read.";
+
 export const listed = (all: readonly Thing[]): string => all.slice(0, 12).map((t) => `[${t.at}] ${t.kind} "${t.name}"`).join(", ") + (all.length > 12 ? ", …" : "");
 
 export interface Row { sessionId: string; title: string; profileName: string; cwd: string; machine: string; updatedAt: number; live?: { status: string } | null }

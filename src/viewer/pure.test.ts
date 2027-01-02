@@ -10,6 +10,7 @@ import {
   detectEol,
   extOf,
   fileUrlOf,
+  folderUrl,
   fitScale,
   frontMatterToFence,
   hasMath,
@@ -26,6 +27,10 @@ import {
   mermaidFetches,
   namesOwnHost,
   networkRefs,
+  onceHeard,
+  fileIn,
+  roomFor,
+  sheetWithFiles,
   pageCsp,
   parseDelimited,
   hasFrames,
@@ -654,6 +659,94 @@ describe("markdown source helpers", () => {
     for (const attr of ["action", "formaction", "usemap"]) expect(MD_SANITIZE.FORBID_ATTR).toContain(attr);
     expect(MD_SANITIZE.SANITIZE_NAMED_PROPS).toBe(true);
     expect(ID_PREFIX).toBe("user-content-");
+  });
+});
+
+describe("onceHeard", () => {
+  const PAGE = "<!doctype html><p>\"x\" \u2028</p><script>1</script>";
+  const run = async (answers: (n: number) => boolean): Promise<{ asked: string[]; wrote: string[] }> => {
+    const html = onceHeard(PAGE, "http://asset.localhost/");
+    const code = /^<!doctype html><script>((?:(?!<\/).)*)<\/script>$/s.exec(html)![1];
+    const asked: string[] = [];
+    const wrote: string[] = [];
+    const document = { open: () => wrote.push("open"), write: (t: string) => wrote.push(t), close: () => wrote.push("close") };
+    const fetch = (u: string, o: { mode: string }): Promise<void> => {
+      asked.push(o.mode + " " + u);
+      return answers(asked.length) ? Promise.resolve() : Promise.reject(new Error("nobody"));
+    };
+    new Function("document", "fetch", "setTimeout", code)(document, fetch, (f: () => void) => queueMicrotask(f));
+    await new Promise((r) => setTimeout(r, 20));
+    return { asked, wrote };
+  };
+  it("writes the page once its first question is answered", async () => {
+    const { asked, wrote } = await run((n) => n === 3);
+    expect(asked).toEqual(Array(3).fill("no-cors http://asset.localhost/"));
+    expect(wrote).toEqual(["open", PAGE, "close"]);
+  });
+  it("shows the page nothing of itself", async () => {
+    const code = /<script>((?:(?!<\/).)*)<\/script>$/s.exec(onceHeard(PAGE, "http://asset.localhost/"))![1];
+    const seen: unknown[] = [];
+    // As a script of the page, which is not strict.
+    const looks = new Function("seen", "return function () { seen.push(arguments.callee.caller); }")(seen) as () => void;
+    const stacks: unknown[] = [];
+    const E = Error as unknown as { prepareStackTrace?: unknown };
+    const was = E.prepareStackTrace;
+    const write = (): void => {
+      looks();
+      E.prepareStackTrace = (_: unknown, sites: { getFunction(): unknown }[]) => sites.map((c) => c.getFunction());
+      const all = (new Error() as unknown as { stack: unknown[] }).stack;
+      E.prepareStackTrace = was;
+      stacks.push(...all.filter((f) => typeof f === "function" && String(f).includes("mode:'no-cors'")));
+    };
+    new Function("document", "fetch", "setTimeout", code)({ open: looks, write, close: looks }, () => Promise.resolve(), setTimeout);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(seen).toHaveLength(3);
+    expect(seen.filter((f) => typeof f === "function" && String(f).includes("document.write"))).toEqual([]);
+    expect(stacks).toEqual([]);
+    expect(code).toMatch(/^\(function\([a-z,]*\)\{'use strict';/);
+  });
+  it("does not wait for ever", async () => {
+    const { asked, wrote } = await run(() => false);
+    expect(asked).toHaveLength(100);
+    expect(wrote).toEqual(["open", PAGE, "close"]);
+  });
+});
+
+describe("the files a still page carries", () => {
+  const dir = "http://asset.localhost/D%3A/site/";
+  it("are those of its folder", () => {
+    expect(fileIn(dir, dir + "sub/", "../a b.png?v=1#x")).toBe(dir + "a%20b.png?v=1");
+    for (const no of ["../x.png", "sub/../../x.png", "..%2Fx.png", "a%5C..%5C..%5Cx", "//example.com/x", "https://example.com/x", "/C%3A/x", "data:image/png,x", "#a", " ", "http://"])
+      expect(fileIn(dir, dir, no), no).toBeNull();
+  });
+  it("are put into a style sheet, which cannot end its element", async () => {
+    const load = async (ref: string) => (ref === "no.png" ? null : "data:x;base64," + ref.length);
+    const css = "a{background:url(a.png)}b{background:url( 'b c.png' )}c{src:url(\"no.png\")}/*</style><script>*/";
+    expect(await sheetWithFiles(css, load)).toBe("a{background:url(\"data:x;base64,5\")}b{background:url(\"data:x;base64,7\")}c{src:url(\"no.png\")}/*\\3c /style>\\3c script>*/");
+    expect(await sheetWithFiles("@media (width < 9px){}", load)).toBe("@media (width < 9px){}");
+  });
+  it("have a limit that counts a picture each time it is named", async () => {
+    const picture = "data:x;base64," + "A".repeat(986); // 1000 letters
+    const room = roomFor(100_500);
+    const named = Array.from({ length: 1000 }, (_, i) => ".a" + i + "{background:url(p.png)}").join("");
+    const out = await sheetWithFiles(named, async () => room.take(picture));
+    expect(out.split(picture).length - 1).toBe(100);
+    expect(out.length).toBeLessThan(named.length + 101_000);
+    expect(out.split("url(p.png)").length - 1).toBe(900);
+    // It is over then, also for what would still fit.
+    expect([room.left(), room.take("x")]).toEqual([0, null]);
+  });
+});
+
+describe("folderUrl", () => {
+  it.each([
+    ["asset://localhost/%2F", "/a b/c", "asset://localhost//a%20b/c/"],
+    ["http://asset.localhost/%2F", "D:/a b/c", "http://asset.localhost/D%3A/a%20b/c/"],
+    ["http://asset.localhost/%2F", "//server/a", "http://asset.localhost///server/a/"],
+  ])("%s with %s", (root, dir, want) => {
+    expect(folderUrl(root, dir)).toBe(want);
+    // The file is what stands after the first slash.
+    expect(decodeURIComponent(new URL("x.svg", want).pathname).slice(1)).toBe(dir + "/x.svg");
   });
 });
 

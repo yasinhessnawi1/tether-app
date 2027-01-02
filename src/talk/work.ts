@@ -65,11 +65,6 @@ export class Work {
     return !this.el.hidden;
   }
 
-  toggle(): void {
-    if (this.isOpen) this.shut();
-    else this.show();
-  }
-
   show(): void {
     if (!this.isOpen) {
       this.el.hidden = false;

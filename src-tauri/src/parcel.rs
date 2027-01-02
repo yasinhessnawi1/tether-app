@@ -77,7 +77,7 @@ pub(crate) fn git(dir: &Path) -> Command {
 }
 
 /// The line with git's reason. Advice may follow it, as for a folder on a disk of its own.
-fn why(said: &[u8]) -> String {
+pub(crate) fn why(said: &[u8]) -> String {
     let said = String::from_utf8_lossy(said);
     let said = said.trim();
     let line = said.lines().rfind(|l| l.starts_with("fatal: ")).or(said.lines().last());

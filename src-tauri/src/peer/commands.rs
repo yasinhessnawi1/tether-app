@@ -212,12 +212,15 @@ pub async fn peer_remove(ptys: State<'_, PtyManager>, machine: String) -> Result
     let ptys = ptys.inner().clone();
     blocking(move || {
         let id = id_of(&machine).ok_or("not a paired machine")??;
+        // First of all, and also when this machine cannot get online: what follows takes minutes when
+        // the other one does not answer.
+        super::store::Store::open(&crate::machines::config_dir())?.shut_out(&id)?;
         let on = go_online(&ptys)?;
         // Before the goodbye: afterwards this machine may ask nothing there. One that only
         // controls this Mac, and is not controlled by it, has none.
         let mine = super::machines().iter().any(|m| m.id == machine);
-        let signed_in = if mine { crate::profiles::sign_out_added(&machine).ok() } else { Some(Vec::new()) };
-        let told = on.rt.block_on(on.net.unpair(id))?;
+        let sign_out = move || if mine { crate::profiles::sign_out_added(&machine).ok() } else { Some(Vec::new()) };
+        let (signed_in, told) = on.rt.block_on(on.net.part(id, sign_out))?;
         ptys.forget_machine(id);
         Ok(Removed { told, signed_in })
     })

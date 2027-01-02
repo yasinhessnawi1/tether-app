@@ -9,7 +9,7 @@ import { errText } from "../sessions/modal";
 import { quoted } from "../ui/messages-pure";
 import { onlyStill } from "../ui/still";
 import { as, madeBy } from "../ui/who";
-import { HELP, VIEWS, findSessions, plain, sessionLine, wrongStep, type Step, type Tier } from "./pure";
+import { HELP, LATE, VIEWS, doSteps, findSessions, left, plain, sessionLine, wrongStep, type Step, type Tier } from "./pure";
 import { about, find, isField, look, nameOf, privateOnShow, seen, tier } from "./screen";
 
 const ASK_MS = 120_000;
@@ -59,8 +59,16 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
   let typed = 0;
   window.addEventListener("keydown", (e) => e.isTrusted && (typed = Date.now()), true);
 
+  /** When the steps that run now were fetched. */
+  let since = 0;
+  /** Before anything is done: afterwards the session no longer counts with it. */
+  const inTime = () => {
+    if (!left(since, Date.now())) throw new No(LATE);
+  };
+
   const quiet = async () => {
     for (const end = Date.now() + QUIET_MOST_MS; Date.now() - typed < QUIET_MS && Date.now() < end; ) await wait(300);
+    inTime();
   };
 
   /** Asks the person in a corner of the window; nothing they do is held up by it. */
@@ -79,7 +87,7 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
         el.addEventListener("click", (e) => e.isTrusted && run());
         return el;
       };
-      const timer = window.setTimeout(() => end(null), ASK_MS);
+      const timer = window.setTimeout(() => end(null), Math.min(ASK_MS, left(since, Date.now())));
       const card = h(
         "div",
         { class: "drv-ask", role: "dialog", "aria-label": "A session asks" },
@@ -100,6 +108,7 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
     });
     if (yes === null) throw new No("The person did not answer in time. Do not try again at once; go on with something else, or put it on the shelf.");
     if (!yes) throw new No("The person said no.");
+    inTime();
   };
   const asks = h("div", { class: "drv-asks" });
   document.body.appendChild(asks);
@@ -330,26 +339,24 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
     return m.id;
   };
 
-  const all = async (w: Wanted, machine: string): Promise<{ text: string; wrong: boolean }> => {
+  const all = async (w: Wanted, machine: string, got: number): Promise<{ text: string; wrong: boolean }> => {
     const who = { key: `${machine}|${w.tab}|${w.pid}`, tab: w.tab, title: w.title.trim() || "A session", machine };
-    const out: string[] = [];
     theirs = front();
     began = parts.messages.mark();
     picture = null;
-    const end = (wrong: boolean) => ({ text: out.join("\n").slice(0, MOST_TEXT) + (picture ? "\n\u0001jpeg:" + picture : ""), wrong });
-    for (const [i, s] of w.steps.entries()) {
-      const head = w.steps.length > 1 ? `${i + 1}. ` : "";
-      try {
+    since = got;
+    const { out, wrong } = await doSteps(
+      w.steps,
+      got,
+      Date.now,
+      (s) => {
         const bad = wrongStep(s);
         if (bad) throw new Error(bad);
-        out.push(head + (await run(who, s as Step)));
-      } catch (e) {
-        const left = w.steps.length - i - 1;
-        out.push(head + (e instanceof No ? e.message : "Failed: " + errText(e)) + (left ? ` The ${left === 1 ? "step" : left + " steps"} after this ${left === 1 ? "was" : "were"} not done.` : ""));
-        return end(true);
-      }
-    }
-    return end(false);
+        return run(who, s as Step);
+      },
+      (e) => (e instanceof No ? e.message : "Failed: " + errText(e)),
+    );
+    return { text: out.join("\n").slice(0, MOST_TEXT) + (picture ? "\n\u0001jpeg:" + picture : ""), wrong };
   };
 
   // One list of steps at a time: two sessions must not press into each other's dialogs.
@@ -368,7 +375,8 @@ export function startDrive(ctx: AppCtx, parts: DriveParts): void {
       if (got === false) return;
       if (!got) continue;
       const w = got;
-      const mine = turn.then(() => all(w, machine));
+      const at = Date.now();
+      const mine = turn.then(() => all(w, machine, at));
       turn = mine.catch(() => undefined);
       void mine
         .catch((e: unknown) => ({ text: errText(e), wrong: true }))

@@ -46,4 +46,4 @@ done
 
 cd "$here/src-tauri"
 TETHER_OLD="$work/old" cargo test --locked --no-default-features --features memory --lib -- \
-  --ignored --exact --nocapture peer::term::tests::a_released_0_24_1_on_the_other_side_of_a_real_relay
+  --ignored --exact --nocapture peer::term::tests::a_released_one_on_the_other_side_of_a_real_relay

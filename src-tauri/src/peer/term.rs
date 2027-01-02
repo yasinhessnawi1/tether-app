@@ -845,6 +845,7 @@ mod tests {
         (id, page)
     }
 
+    #[track_caller]
     fn until(what: impl Fn() -> bool) {
         for _ in 0..1500 {
             if what() {
@@ -1068,11 +1069,11 @@ mod tests {
         t.runs.ptys.kill_all();
     }
 
-    /// `TETHER_OLD` runs a released 0.24.1 on a network from which nothing but a relay is reached,
+    /// `TETHER_OLD` runs a released Tether on a network from which nothing but a relay is reached,
     /// with many sessions: `scripts/old-far-side.sh`.
     #[test]
     #[ignore = "needs a network and a released Tether"]
-    fn a_released_0_24_1_on_the_other_side_of_a_real_relay() {
+    fn a_released_one_on_the_other_side_of_a_real_relay() {
         use std::io::{BufRead, BufReader};
         const LONG: Duration = Duration::from_secs(90);
         let old = std::env::var("TETHER_OLD").unwrap();
@@ -1128,7 +1129,7 @@ mod tests {
             far.write(b, lines.as_bytes()).unwrap();
         }
         let busy: Vec<_> = (1000..1015).map(key).collect();
-        println!("a key over a real relay to 0.24.1: alone {alone:?}; beside {} sessions ({} bytes, {:?}) {beside:?}; beside five busy ones {busy:?}", list.2, list.1, list.0);
+        println!("a key over a real relay to a released one: alone {alone:?}; beside {} sessions ({} bytes, {:?}) {beside:?}; beside five busy ones {busy:?}", list.2, list.1, list.0);
         assert!(list.2 >= 700, "{}", list.2);
         let most = alone.iter().max().unwrap() + 1000;
         assert!(beside.iter().chain(&busy).all(|ms| *ms < most), "slower than {most}");

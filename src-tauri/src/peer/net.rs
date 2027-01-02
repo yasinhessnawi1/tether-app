@@ -745,13 +745,32 @@ impl Net {
         Ok(told)
     }
 
+    /// Ends a pairing after something was asked of that machine for the last time. That can take minutes
+    /// when it does not answer, so it loses its rights here before.
+    pub async fn part<T: Send + 'static>(&self, id: EndpointId, last: impl FnOnce() -> T + Send + 'static) -> Result<(T, bool), String> {
+        self.shut_out(id)?;
+        let last = tokio::task::spawn_blocking(last).await.map_err(|e| e.to_string())?;
+        Ok((last, self.unpair(id).await?))
+    }
+
+    fn cut(&self, id: EndpointId) {
+        for c in lock(&self.inbound).iter().filter(|c| c.remote_id() == id) {
+            c.close(NOT_PAIRED.into(), b"not paired");
+        }
+    }
+
+    /// Takes away at once what that machine may do here. This one can still ask it for something.
+    pub fn shut_out(&self, id: EndpointId) -> Result<(), String> {
+        self.store.shut_out(&id)?;
+        self.cut(id);
+        Ok(())
+    }
+
     /// Ends a pairing from this side, at once: open connections are cut, not only new ones.
     pub fn remove(&self, id: EndpointId) -> Result<(), String> {
         self.store.remove(&id)?;
         lock(&self.had).retain(|(of, _), _| *of != id);
-        for c in lock(&self.inbound).iter().filter(|c| c.remote_id() == id) {
-            c.close(NOT_PAIRED.into(), b"not paired");
-        }
+        self.cut(id);
         for (_, c) in lock(&self.out).extract_if(|(to, _), _| *to == id) {
             c.close(0u32.into(), b"removed");
         }
@@ -1267,6 +1286,49 @@ mod tests {
             assert!(e.contains("refused"), "{e}");
         }
         assert!(mac.call(pc.id(), "x", Value::Null, WAIT).await.is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_machine_that_is_shut_out_does_nothing_here_and_still_answers() {
+        let (a, b, lookup) = (temp_dir("peer-s"), temp_dir("peer-t"), MemoryLookup::new());
+        let (mac, pc) = (machine(&a, &lookup, "mac").await, machine(&b, &lookup, "pc").await);
+        pair(&pc, &mac, true).await;
+        assert!(mac.call(pc.id(), "x", Value::Null, WAIT).await.is_ok() && pc.call(mac.id(), "x", Value::Null, WAIT).await.is_ok());
+        // With its connection still open.
+        mac.shut_out(pc.id()).unwrap();
+        for _ in 0..2 {
+            assert!(pc.call(mac.id(), "x", Value::Null, WAIT).await.unwrap_err().contains("refused"));
+        }
+        assert_eq!(mac.call(pc.id(), "x", Value::Null, WAIT).await.unwrap()[0], "pc");
+        assert!(mac.unpair(pc.id()).await.unwrap());
+        assert_eq!((mac.store.all().len(), pc.store.all().len()), (0, 0));
+
+        // It does not answer what it is asked for the last time, and has a connection open: it is out at
+        // once, not after the wait. This machine can still ask it.
+        pair(&pc, &mac, true).await;
+        assert!(pc.call(mac.id(), "x", Value::Null, WAIT).await.is_ok());
+        let (begun, asks) = tokio::sync::oneshot::channel();
+        let (answers, answered) = std::sync::mpsc::channel::<()>();
+        let parting = tokio::spawn({
+            let (mac, id) = (Arc::clone(&mac), pc.id());
+            async move {
+                mac.part(id, move || {
+                    let _ = begun.send(());
+                    answered.recv().is_ok()
+                })
+                .await
+            }
+        });
+        asks.await.unwrap();
+        for _ in 0..2 {
+            let refused = tokio::time::timeout(Duration::from_secs(5), pc.call(mac.id(), "x", Value::Null, WAIT)).await;
+            assert!(refused.unwrap().unwrap_err().contains("refused"));
+        }
+        assert_eq!(mac.call(pc.id(), "x", Value::Null, WAIT).await.unwrap()[0], "pc");
+        assert!(!parting.is_finished());
+        answers.send(()).unwrap();
+        assert_eq!(parting.await.unwrap().unwrap(), (true, true));
+        assert_eq!((mac.store.all().len(), pc.store.all().len()), (0, 0));
     }
 
     #[tokio::test(flavor = "multi_thread")]

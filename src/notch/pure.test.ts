@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { beside, answers, details, first, folder, level, linesBelow, meant, putAnswer, questionsOf, replyOf, restKey, resting, signFor, tail, talkTo, until, wants, waysOf, where, writtenOf, yesOrNo, type Ask, type Put, type Way } from "./pure";
+import { beside, answers, details, first, folder, level, linesBelow, meant, meantFor, putAnswer, putKey, questionsOf, replyOf, restKey, resting, signFor, tail, talkTo, until, wants, waysOf, where, writtenOf, yesOrNo, type Ask, type Put, type Way } from "./pure";
 
 const ask = (tool: string, input: unknown): Ask => ({ id: 1, tab: null, session: "s", cwd: "/a/b", tool, input, at: 0, machine: "local", label: "", long: false, away: false, ways: [], agent: "", sent: null, ignored: false, doubt: false });
 const way = (id: string, o: Partial<Way> = {}): Way => ({ id, label: id, what: "", words: false, main: false, ...o });
@@ -136,6 +136,15 @@ describe("notch", () => {
     expect(talkTo(all, null).map((s) => s.id)).toEqual(["b", "a", "c"]);
     expect(talkTo(all, "c").map((s) => s.id)).toEqual(["c", "b", "a"]);
     expect(talkTo(all, "gone")).toEqual(all);
+  });
+
+  it("keeps words for the question they were meant for", () => {
+    const [one, two] = ["Q1", "Q2"].map((id, n) => ({ machine: "local", uid: id, at: n, id }) as unknown as Put);
+    expect(meantFor([two, one], putKey(one), two)).toBe(one);
+    expect(meantFor([two, one], "", two)).toBe(two);
+    // Gone meanwhile: another is offered, and nothing is marked before the person does it.
+    expect(putKey(meantFor([two], putKey(one), two)!)).not.toBe(putKey(one));
+    expect(meantFor([], putKey(one), undefined)).toBeUndefined();
   });
 
   it("shows all of what a yes allows", () => {

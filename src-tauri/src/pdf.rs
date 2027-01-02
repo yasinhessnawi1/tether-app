@@ -671,7 +671,6 @@ pub mod native {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     const OLD: &[u8] = b"%PDF-1.4\nthe old document\n%%EOF\n";
 
@@ -697,8 +696,7 @@ mod tests {
             let script = format!(
                 "#!/bin/sh\nfor a in \"$@\"; do case $a in --print-to-pdf=*) out=${{a#--print-to-pdf=}};; esac; done\n{body}\n"
             );
-            std::fs::write(&path, script).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            util::write_program(&path, &script);
             path.text()
         }
 

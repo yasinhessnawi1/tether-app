@@ -27,14 +27,14 @@ const LOOK: Duration = Duration::from_secs(2);
 /// Between two that come back: all at once is what a small computer went down with.
 const APART: Duration = Duration::from_secs(4);
 /// So often it is brought back without having run for `STEADY` in between.
-const TRIES: u32 = 3;
-const STEADY: u64 = 10 * 60;
+pub(crate) const TRIES: u32 = 3;
+pub(crate) const STEADY: u64 = 10 * 60;
 
 /// What an interrupted session is told. It is Tether's own sentence and says so.
 pub const GO_ON: &str = include_str!("../../src/go-on.txt");
 
 /// What a session is told whose last answer broke off.
-const REACHED: &str = "[From Tether, not typed by the person] Your last answer broke off because Claude's service could not be reached. It can be reached again. \
+pub(crate) const REACHED: &str = "[From Tether, not typed by the person] Your last answer broke off because Claude's service could not be reached. It can be reached again. \
 Go on where you stopped, and check first what was already done. This is no go-ahead for anything that still waits for the person.";
 
 /// What a session is told that goes on after a limit.
@@ -43,7 +43,7 @@ pub(crate) fn moved_on(how: &str) -> String {
 }
 
 /// What a session is told whose limit is over.
-fn freed() -> String {
+pub(crate) fn freed() -> String {
     moved_on("The limit is over.")
 }
 
@@ -116,6 +116,8 @@ pub enum News {
     Stuck(String),
     /// One does not come back by itself: which, why, and what the person can do.
     Lost(String),
+    /// One over ssh is not back yet, and its tab says why, see `ssh_back::stands`.
+    Stands,
 }
 
 /// What of that the window has not shown yet: its page may not be there when it is said.
@@ -129,8 +131,16 @@ pub fn say_lost(line: String) {
 
 #[cfg(feature = "gui")]
 #[tauri::command]
-pub fn not_back() -> Vec<String> {
-    std::mem::take(&mut *UNSAID.lock().unwrap_or_else(|e| e.into_inner()))
+pub fn not_back(ptys: tauri::State<'_, PtyManager>) -> NotBack {
+    NotBack { lines: std::mem::take(&mut *UNSAID.lock().unwrap_or_else(|e| e.into_inner())), stands: crate::ssh_back::stands(&ptys) }
+}
+
+/// `lines`: each is said once. `stands`: all there are.
+#[cfg(feature = "gui")]
+#[derive(serde::Serialize)]
+pub struct NotBack {
+    lines: Vec<String>,
+    stands: Vec<crate::ssh_back::Stand>,
 }
 
 /// How often the ends of the conversations are read for a limit.
@@ -142,21 +152,29 @@ fn online() -> bool {
     ("api.anthropic.com", 443).to_socket_addrs().is_ok_and(|mut a| a.next().is_some())
 }
 
+/// The same asked on another machine, in sh. Where nothing there can say it, it counts as found.
+pub(crate) fn online_in() -> &'static str {
+    "o=yes
+if command -v getent >/dev/null 2>&1; then getent hosts api.anthropic.com >/dev/null 2>&1 || o=no
+elif command -v dscacheutil >/dev/null 2>&1; then [ -n \"$(dscacheutil -q host -a name api.anthropic.com 2>/dev/null)\" ] || o=no; fi
+printf '@@N\\t%s\\n' \"$o\""
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Running {
-    session: String,
+    pub(crate) session: String,
     /// The name of its terminal. It comes back under it, so that a tab on another device finds it again.
     #[serde(default)]
-    tab: String,
+    pub(crate) tab: String,
     /// The tab, as the page describes it.
-    note: String,
-    works: bool,
+    pub(crate) note: String,
+    pub(crate) works: bool,
     #[serde(default)]
-    tries: u32,
+    pub(crate) tries: u32,
     /// When it was brought back last, in seconds since 1970.
     #[serde(default)]
-    since: u64,
+    pub(crate) since: u64,
 }
 
 /// Why one cannot come back at this moment, though it may soon.
@@ -210,23 +228,29 @@ impl Later {
     }
 }
 
-struct End {
+pub(crate) struct End {
     /// Tether ends, and the terminals with it: that they go now says nothing about what the person wants.
-    closing: bool,
+    pub(crate) closing: bool,
     /// Those that are still to come back.
-    left: Vec<Running>,
+    pub(crate) left: Vec<Running>,
+}
+
+impl End {
+    pub(crate) const fn new() -> End {
+        End { closing: false, left: Vec::new() }
+    }
 }
 
 /// Held while the list is written, so that nothing is written after the end.
-static END: Mutex<End> = Mutex::new(End { closing: false, left: Vec::new() });
+static END: Mutex<End> = Mutex::new(End::new());
 
 static FILE: OnceLock<PathBuf> = OnceLock::new();
 
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-fn read(at: &Path) -> Vec<Running> {
+pub(crate) fn read(at: &Path) -> Vec<Running> {
     std::fs::read(at).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
@@ -240,17 +264,18 @@ pub fn inherit(ptys: &PtyManager, name: &str) {
     let from = machines::config_dir().join(name);
     let all = coming(ptys, &from);
     INHERITED.lock().unwrap_or_else(|e| e.into_inner()).push((from, all));
+    crate::ssh_back::inherit(ptys, if name == WINDOW { crate::ssh_back::WINDOW } else { crate::ssh_back::SERVICE });
 }
 
 /// The list in `at`. Its terminals are expected from now on: only one that is comes back.
-fn coming(ptys: &PtyManager, at: &Path) -> Vec<Running> {
+pub(crate) fn coming(ptys: &PtyManager, at: &Path) -> Vec<Running> {
     let all = read(at);
     all.iter().filter(|r| !r.tab.is_empty()).for_each(|r| ptys.expect(&r.tab));
     all
 }
 
 /// Adds what `more` has besides `lost`. Those that run are left out later, by `bring`.
-fn take_in(ptys: &PtyManager, more: Vec<Running>, lost: &mut Vec<Running>) {
+pub(crate) fn take_in(ptys: &PtyManager, more: Vec<Running>, lost: &mut Vec<Running>) {
     for r in more {
         match lost.iter().find(|l| l.session == r.session) {
             None => lost.push(r),
@@ -263,7 +288,7 @@ fn take_in(ptys: &PtyManager, more: Vec<Running>, lost: &mut Vec<Running>) {
 
 /// Takes out those that run by now: the person opened them, or they were kept over a quit. From
 /// here on they end like any other, and one that the person ends does not come back.
-fn leave_out(ptys: &PtyManager, known: &HashMap<String, Running>, lost: &mut Vec<Running>) {
+pub(crate) fn leave_out(ptys: &PtyManager, known: &HashMap<String, Running>, lost: &mut Vec<Running>) {
     lost.retain(|l| {
         let runs = known.values().any(|k| k.session == l.session);
         if runs {
@@ -273,7 +298,7 @@ fn leave_out(ptys: &PtyManager, known: &HashMap<String, Running>, lost: &mut Vec
     });
 }
 
-fn lock(m: &Mutex<End>) -> MutexGuard<'_, End> {
+pub(crate) fn lock(m: &Mutex<End>) -> MutexGuard<'_, End> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
@@ -295,7 +320,7 @@ fn note(end: &Mutex<End>, at: &Path, all: &[Running]) -> Result<bool, String> {
 }
 
 /// Of the list only those that had not come back yet and that `stays` keeps are left.
-fn close(end: &Mutex<End>, at: Option<&Path>, stays: impl Fn(&Running) -> bool) {
+pub(crate) fn close(end: &Mutex<End>, at: Option<&Path>, stays: impl Fn(&Running) -> bool) {
     let mut end = lock(end);
     end.closing = true;
     end.left.retain(stays);
@@ -308,7 +333,7 @@ fn close(end: &Mutex<End>, at: Option<&Path>, stays: impl Fn(&Running) -> bool) 
 }
 
 /// Whole or not at all: this file matters most when the power goes.
-fn write(at: &Path, all: &[Running]) -> Result<(), String> {
+pub(crate) fn write(at: &Path, all: &[Running]) -> Result<(), String> {
     crate::peer::store::write_private(at, &serde_json::to_vec(all).map_err(|e| e.to_string())?)
 }
 
@@ -318,11 +343,13 @@ pub fn forget(ptys: &PtyManager) {
     // One may run though its turn has not come: the person was quicker.
     let stays = |r: &Running| !ptys.has_session(&r.session) && sessions::local_live_pids(&r.session).is_empty();
     close(&END, FILE.get().map(PathBuf::as_path), stays);
+    crate::ssh_back::forget(ptys);
 }
 
 /// Tether goes down for another reason: what ran comes back.
 pub fn closing() {
     lock(&END).closing = true;
+    crate::ssh_back::closing();
 }
 
 /// The arguments that bring this session back: those of its tab, without what chose or started
@@ -591,7 +618,7 @@ pub fn keep(ptys: PtyManager, name: &str, tell: impl Fn(News) + Send + 'static) 
 /// What the person can do about one that does not come back.
 const BY_HAND: &str = "To go on with it, open it from the list of sessions.";
 
-fn lost_line(r: &Running, why: &str) -> String {
+pub(crate) fn lost_line(r: &Running, why: &str) -> String {
     let title = crate::pty::claude_title(&r.note).unwrap_or_else(|| r.session.clone());
     format!("\"{title}\" did not come back: {why}")
 }

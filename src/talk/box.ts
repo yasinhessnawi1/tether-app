@@ -2,7 +2,7 @@
 // finished, Stop, and under the box how Claude works now.
 import { h } from "../dom";
 import { IS_MAC, mainKey } from "../platform";
-import { commandsOf, files, folderOf, isForeign, isLong, mention, modeName, nearest, ownWay, pick, tokens, when, wordAt, type Command, type Now, type Said } from "./lists";
+import { commandsOf, files, folderOf, isForeign, isLong, mayWalk, mention, modeName, nearest, ownWay, pick, tokens, when, wordAt, wordsOf, type Command, type Now, type Said } from "./lists";
 import { Menu } from "./menu";
 import type { Facts } from "./pure";
 import type { Picture, Queue } from "./queue";
@@ -26,6 +26,8 @@ export interface BoxHands {
   down(): boolean;
   give(what: { path: string } | { name: string; data: string }): Promise<{ path?: string; picture?: string; data?: string }>;
   pickFiles(): Promise<string[]>;
+  /** Speaking: the button, and Space held in the empty box. */
+  voice: { el: HTMLElement; byKey: boolean; speaks: boolean; press(): Promise<void>; end(): void };
 }
 
 const LATER = IS_MAC ? "⌘⏎" : "Ctrl+Shift+⏎";
@@ -78,13 +80,14 @@ export class Box {
       void this.look();
     });
     this.field.addEventListener("keydown", (e) => this.key(e));
-    this.field.addEventListener("blur", () => this.menu.shut());
+    this.field.addEventListener("keyup", (e) => e.key === " " && this.letGo());
+    this.field.addEventListener("blur", () => (this.menu.shut(), this.letGo()));
     this.field.addEventListener("click", () => void this.look());
     this.field.addEventListener("paste", (e) => this.paste(e));
     // A button that goes away with its press leaves the keyboard here.
     this.go.addEventListener("click", () => (this.focus(), this.send(false)));
     this.stopIt.addEventListener("click", () => (this.focus(), hands.stop()));
-    this.el = h("div", { class: "tk-box", "data-agent": "never" }, this.list, this.note, this.menu.el, h("div", { class: "tk-field-box" }, this.chips, this.field, h("div", { class: "tk-box-foot" }, this.hint, this.stopIt, this.go)), this.row);
+    this.el = h("div", { class: "tk-box", "data-agent": "never" }, this.list, this.note, this.menu.el, h("div", { class: "tk-field-box" }, this.chips, this.field, h("div", { class: "tk-box-foot" }, this.hint, hands.voice.el, this.stopIt, this.go)), this.row);
     queue.box = this.sets = (text) => {
       this.field.value = text;
       this.menu.shut();
@@ -101,10 +104,32 @@ export class Box {
     this.field.focus({ preventScroll: true });
   }
 
+  /** Space is held there and speaks. */
+  private spaced = false;
+
+  private letGo(): void {
+    if (!this.spaced) return;
+    this.spaced = false;
+    this.hands.voice.end();
+  }
+
+  /** What the person has said, where the mark stands. Nothing that stood there goes away. */
+  spoken(text: string): void {
+    const words = seen(text);
+    if (!this.el.isConnected) return this.later((this.queue.kept.draft && !/\s$/.test(this.queue.kept.draft) ? " " : "") + words);
+    const at = this.field.selectionEnd;
+    this.field.setSelectionRange(at, at);
+    this.put((at && !/\s$/.test(this.field.value.slice(0, at)) ? " " : "") + words + (/^\S/.test(this.field.value.slice(at)) ? " " : ""));
+  }
+
   /** Puts words into the box, where the mark stands. They are not sent. */
   put(text: string): void {
     this.field.setRangeText(text, this.field.selectionStart, this.field.selectionEnd, "end");
     this.keep();
+  }
+
+  get isEmpty(): boolean {
+    return !this.field.value.trim();
   }
 
   /** In place of all that stands there: something the person said before, with whatever hides in it made visible. */
@@ -113,6 +138,11 @@ export class Box {
     this.field.setSelectionRange(this.field.value.length, this.field.value.length);
     this.menu.shut();
     this.keep();
+  }
+
+  /** From a list. What was written is not lost by it. */
+  pick(text: string): void {
+    this.fill(this.queue.picked(seen(text)));
   }
 
   /** Escape is for the menu first. */
@@ -230,6 +260,18 @@ export class Box {
     const only = !e.metaKey && !e.altKey && !e.shiftKey;
     const own = (run: () => void) => (e.preventDefault(), run());
     const empty = !this.field.value;
+    if (e.key === " " && only && !e.ctrlKey) {
+      if (this.spaced) return own(() => {});
+      // The first one was typed before anybody could know that it is held.
+      if (e.repeat && this.field.value === " " && e.isTrusted && this.hands.voice.byKey) {
+        return own(() => {
+          this.field.value = "";
+          this.keep();
+          this.spaced = true;
+          void this.hands.voice.press();
+        });
+      }
+    }
     // On the page alone: Claude sees it once it is sent.
     if (empty && this.suggested && only && !e.ctrlKey && (e.key === "Tab" || e.key === "ArrowRight")) own(() => this.fill(this.suggested));
     else if (e.key === "ArrowDown" && !e.ctrlKey && only && this.pastAt < 0 && this.field.selectionStart === this.field.value.length && this.hands.down()) e.preventDefault();
@@ -239,7 +281,7 @@ export class Box {
     // With a question there the keyboard walks back to its card, and no mode can be changed.
     else if (e.key === "Tab" && e.shiftKey && this.facts?.state !== "asks" && !e.ctrlKey && !e.metaKey && !e.altKey) own(() => this.hands.sheet("mode"));
     else if (e.key === "?" && empty && !e.ctrlKey && !e.metaKey) own(() => this.hands.sheet("help"));
-    else if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !e.ctrlKey && only && (this.pastAt >= 0 || (empty && e.key === "ArrowUp"))) own(() => void this.walk(e.key === "ArrowUp" ? 1 : -1));
+    else if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !e.ctrlKey && only && (this.pastAt >= 0 ? mayWalk(this.field.value, this.past, this.pastAt) : empty && e.key === "ArrowUp")) own(() => void this.walk(e.key === "ArrowUp" ? 1 : -1));
     // On a Mac these write letters.
     else if (!IS_MAC && e.altKey && !e.ctrlKey && !e.metaKey && ["p", "o", "t"].includes(e.key)) own(() => this.hands.sheet({ p: "model", o: "fast", t: "settings" }[e.key]!, e.key === "t" ? "thinking" : ""));
     else if (e.key === "Backspace" && empty && this.queue.pictures.length) own(() => this.drop(this.queue.pictures[this.queue.pictures.length - 1]));
@@ -255,6 +297,8 @@ export class Box {
   /** Through what was said before in this folder. It only fills the box. */
   private async walk(by: number): Promise<void> {
     if (this.pastAt < 0) this.past = await this.hands.history().catch(() => []);
+    // The list took its time, and the person may have written meanwhile, here or on a newer page.
+    if (!this.el.isConnected || !mayWalk(this.field.value, this.past, this.pastAt)) return;
     const to = this.pastAt + by;
     if (to >= this.past.length) return;
     this.fill(to < 0 ? "" : this.past[to].text);
@@ -419,7 +463,7 @@ export class Box {
     const own = pictures.length ? null : ownWay(text);
     if (own) {
       this.queue.sent(written);
-      return this.hands.sheet(own, own === "stay" ? text.trim() : undefined);
+      return this.hands.sheet(own, own === "stay" ? text.trim() : wordsOf(text) || undefined);
     }
     if (later && this.facts?.state !== "prompt") {
       this.queue.add(text, pictures, this.foreign(text));
